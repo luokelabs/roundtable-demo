@@ -1,0 +1,46 @@
+name: Roundtable
+options:
+  bundleIdPrefix: dev.luoke
+  deploymentTarget: { iOS: "27.0", macOS: "27.0" }
+packages:
+  RoundtableKit: { path: Kit }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: 圆桌
+    INFOPLIST_KEY_NSMicrophoneUsageDescription: 用麦克风识别圆桌上谁在说话，声音只在本机处理。
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Roundtable-iOS:
+    type: application
+    platform: iOS
+    sources: &src
+      - path: App/RoundtableApp.swift
+      - { path: App/Demo, type: folder, buildPhase: resources }
+      - { path: Models/ios, type: folder, buildPhase: resources }
+      - { path: Models/asr, type: folder, buildPhase: resources }
+    dependencies: [{ package: RoundtableKit }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.luoke.roundtable
+        DEVELOPMENT_TEAM: 8723M5YFAF
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  Roundtable-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/RoundtableApp.swift
+      - { path: App/Demo, type: folder, buildPhase: resources }
+      - { path: Models/mac, type: folder, buildPhase: resources }
+      - { path: Models/asr, type: folder, buildPhase: resources }
+    dependencies: [{ package: RoundtableKit }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.luoke.roundtable.mac
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"

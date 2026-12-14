@@ -1,0 +1,223 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+private let palette: [Color] = [
+    Color(red: 0.93, green: 0.42, blue: 0.36), Color(red: 0.95, green: 0.66, blue: 0.26),
+    Color(red: 0.62, green: 0.76, blue: 0.33), Color(red: 0.25, green: 0.73, blue: 0.60),
+    Color(red: 0.28, green: 0.67, blue: 0.87), Color(red: 0.45, green: 0.52, blue: 0.93),
+    Color(red: 0.70, green: 0.46, blue: 0.88), Color(red: 0.90, green: 0.45, blue: 0.70),
+]
+
+public struct RoundtableView: View {
+    @ObservedObject var session: RoundtableSession
+    let demo: URL?
+    @State private var picking = false
+    @State private var renaming: Int?
+    @State private var draft = ""
+
+    public init(session: RoundtableSession, demo: URL?) { self.session = session; self.demo = demo }
+
+    public var body: some View {
+        GeometryReader { g in
+            let wide = g.size.width > g.size.height * 1.15
+            let stage = VStack(spacing: 10) {
+                TableView(session: session) { draft = session.names[$0]; renaming = $0 }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                LanesView(session: session).frame(height: 8 * 12)
+            }
+            VStack(spacing: 10) {
+                if wide {
+                    HStack(spacing: 16) { stage; TranscriptView(session: session).frame(width: g.size.width * 0.42) }
+                } else {
+                    stage.frame(height: g.size.height * 0.56)
+                    TranscriptView(session: session)
+                }
+                Text(session.status + "　" + session.asrStatus).font(.caption2).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
+                controls
+            }
+        }
+        .padding(16)
+        .background(Color(red: 0.07, green: 0.08, blue: 0.10).ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.audio]) { result in
+            guard case .success(let url) = result else { return }
+            // Copy while the picker's access is open, since the file is read again for playback.
+            let ok = url.startAccessingSecurityScopedResource()
+            defer { if ok { url.stopAccessingSecurityScopedResource() } }
+            let copy = FileManager.default.temporaryDirectory.appendingPathComponent("picked-" + url.lastPathComponent)
+            try? FileManager.default.removeItem(at: copy)
+            if (try? FileManager.default.copyItem(at: url, to: copy)) != nil { session.play(copy) }
+        }
+        .alert("给这位发言人起名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("名字", text: $draft)
+            Button("确定") { if let i = renaming, !draft.isEmpty { session.names[i] = draft }; renaming = nil }
+            Button("取消", role: .cancel) { renaming = nil }
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 10) {
+            if session.running {
+                Button { session.stop() } label: { Label("停止", systemImage: "stop.fill") }.buttonStyle(.borderedProminent)
+            } else {
+                if let demo {
+                    Button { session.play(demo) } label: { Label("示例", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
+                }
+                Button { Task { await session.listen() } } label: { Label("麦克风", systemImage: "mic.fill") }.buttonStyle(.bordered)
+                Button { picking = true } label: { Label("录音", systemImage: "folder") }.buttonStyle(.bordered)
+            }
+        }
+        .disabled(!session.ready || !session.asrReady)
+    }
+}
+
+private struct TableView: View {
+    @ObservedObject var session: RoundtableSession
+    let rename: (Int) -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            let seat = min(g.size.width, g.size.height) * 0.17
+            let rx = min(g.size.width / 2 - seat * 0.62, g.size.height * 0.95), ry = g.size.height / 2 - seat * 0.82
+            let c = CGPoint(x: g.size.width / 2, y: g.size.height / 2)
+            let now = (0..<speakerSlots).filter { session.level($0) > 0.5 }
+            ZStack {
+                Ellipse()
+                    .fill(RadialGradient(colors: [Color(white: 0.21), Color(white: 0.13)], center: .center, startRadius: 0, endRadius: max(rx, ry)))
+                    .overlay(Ellipse().stroke(Color(white: 0.30), lineWidth: 1.5))
+                    .frame(width: max(0, (rx - seat * 0.72) * 2), height: max(0, (ry - seat * 0.85) * 2))
+                    .position(c)
+                VStack(spacing: 4) {
+                    Text(now.isEmpty ? " " : now.map { session.names[$0] }.joined(separator: "、"))
+                        .font(.headline).multilineTextAlignment(.center)
+                    Text(now.count > 1 ? "\(now.count) 人同时说话" : "已识别 \(session.heard.count) 人").font(.caption).foregroundStyle(.secondary)
+                    Text(clock(session.playhead)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .frame(width: max(0, (rx - seat) * 1.6)).position(c)
+                ForEach(0..<speakerSlots, id: \.self) { i in
+                    let a = Double(i) / Double(speakerSlots) * 2 * .pi - .pi / 2
+                    Seat(name: session.names[i], color: palette[i], level: Double(session.level(i)),
+                         heard: session.talkTime[i] >= 0.2, seconds: session.talkTime[i], language: session.language(i), size: seat)
+                        .onTapGesture { rename(i) }
+                        .position(x: c.x + rx * cos(a), y: c.y + ry * sin(a))
+                }
+            }
+        }
+    }
+}
+
+private struct Seat: View {
+    let name: String, color: Color, level: Double, heard: Bool, seconds: Double, language: String?, size: CGFloat
+    var body: some View {
+        let on = level > 0.5
+        VStack(spacing: 3) {
+            ZStack {
+                Circle().fill(color.opacity(on ? 0.28 : 0)).scaleEffect(on ? 1.15 + 0.15 * level : 1)
+                Circle().fill(heard ? color.opacity(on ? 1 : 0.38) : Color(white: 0.17))
+                Circle().stroke(heard ? color : Color(white: 0.30), style: StrokeStyle(lineWidth: on ? 3 : 1.2, dash: heard ? [] : [4, 4]))
+                Image(systemName: on ? "waveform" : "person.fill").font(.system(size: size * 0.36, weight: .semibold))
+                    .foregroundStyle(heard ? Color.white : Color(white: 0.4))
+            }
+            .frame(width: size * 0.82, height: size * 0.82)
+            Text(heard ? name : "空位").font(.caption2).lineLimit(1).foregroundStyle(heard ? .primary : .secondary)
+            Text(heard ? (language.map { $0 + " · " } ?? "") + clock(seconds) : " ")
+                .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+                .foregroundStyle(language == nil ? Color.secondary : color)
+        }
+        .frame(width: size * 1.35)
+        .animation(.easeOut(duration: 0.15), value: on)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(heard ? name : "空位")\(language.map { "，" + $0 } ?? "")\(on ? "，正在说话" : "")")
+    }
+}
+
+/// What was said: speaker, language and text, newest at the bottom.
+private struct TranscriptView: View {
+    @ObservedObject var session: RoundtableSession
+    var body: some View {
+        let lines = session.utterances
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if lines.isEmpty && session.pending == nil { Text("说的话会显示在这里").font(.footnote).foregroundStyle(.secondary) }
+                    ForEach(lines) { u in
+                        HStack(alignment: .top, spacing: 8) {
+                            RoundedRectangle(cornerRadius: 2).fill(palette[u.speaker]).frame(width: 3)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(session.names[u.speaker]).foregroundStyle(palette[u.speaker])
+                                    if let l = u.transcript?.language, !l.isEmpty {
+                                        Text(languageLabel(l)).padding(.horizontal, 6).padding(.vertical, 1)
+                                            .background(palette[u.speaker].opacity(0.25), in: Capsule())
+                                    }
+                                    Text(clock(u.start)).foregroundStyle(.secondary)
+                                }
+                                .font(.caption2)
+                                Text(line(u)).font(.callout).foregroundStyle(u.transcript == nil || !u.closed ? .secondary : .primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .id(u.id)
+                    }
+                    if let p = session.pending {
+                        HStack(alignment: .top, spacing: 8) {
+                            RoundedRectangle(cornerRadius: 2).fill(Color(white: 0.4)).frame(width: 3)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text("正在判断是谁…").foregroundStyle(.secondary)
+                                    if !p.language.isEmpty { Text(languageLabel(p.language)).padding(.horizontal, 6).padding(.vertical, 1).background(Color(white: 0.25), in: Capsule()) }
+                                }
+                                .font(.caption2)
+                                Text(p.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    Color.clear.frame(height: 1).id(-1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }
+            .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 12))
+            .onChange(of: lines) { proxy.scrollTo(-1, anchor: .bottom) }
+            .onChange(of: session.pending) { proxy.scrollTo(-1, anchor: .bottom) }
+        }
+    }
+    private func line(_ u: Utterance) -> String {
+        guard let t = u.transcript else { return "识别中…" }
+        return t.text.isEmpty ? "（没听清）" : t.text
+    }
+}
+
+/// One lane per speaker for the last 30 s. The line is now; bars stop where the diarizer has got to.
+private struct LanesView: View {
+    @ObservedObject var session: RoundtableSession
+    private let window = 30.0
+    var body: some View {
+        Canvas { ctx, size in
+            let h = size.height / CGFloat(speakerSlots)
+            let start = max(0, session.playhead - window)
+            let frames = session.activity.count / speakerSlots
+            let lo = Int(start * 100), hi = min(frames, Int(session.running ? session.lit * 100 : session.frontier * 100))
+            for s in 0..<speakerSlots {
+                let y = CGFloat(s) * h + 2
+                ctx.fill(Path(roundedRect: CGRect(x: 0, y: y, width: size.width, height: h - 4), cornerRadius: 3), with: .color(Color(white: 0.13)))
+                var open: Int?
+                guard lo < hi else { continue }
+                for f in lo...hi {
+                    let on = f < hi && session.activity[f * speakerSlots + s] > 0.5
+                    if on, open == nil { open = f }
+                    if !on, let o = open {
+                        let x0 = CGFloat((Double(o) / 100 - start) / window) * size.width, x1 = CGFloat((Double(f) / 100 - start) / window) * size.width
+                        ctx.fill(Path(roundedRect: CGRect(x: x0, y: y, width: max(1.5, x1 - x0), height: h - 4), cornerRadius: 3), with: .color(palette[s]))
+                        open = nil
+                    }
+                }
+            }
+            let x = CGFloat((session.playhead - start) / window) * size.width
+            ctx.fill(Path(CGRect(x: min(x, size.width - 1.5), y: 0, width: 1.5, height: size.height)), with: .color(.white.opacity(0.8)))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private func clock(_ t: Double) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
