@@ -1,5 +1,17 @@
 # 圆桌演示
 
+## 运行环境要求
+
+| 项 | 要求 |
+|---|---|
+| 系统 | iOS 27 / iPadOS 27 / macOS 27 及以上（Core AI 从 27 开始才有） |
+| 芯片 | 带神经网络引擎（ANE）的 Apple 芯片：iPhone / iPad 用 A 系列或 M 系列，Mac 用 Apple 芯片（M 系列），不支持 Intel Mac |
+| 内存 | iPhone 播放中约 2.0 GB；重装后头两次启动最高到约 3.1 GB，单个应用默认上限约 3.3 GB，建议 8 GB 及以上内存的机型 |
+| 存储 | 模型约 2.4 GB，另需空间放 ANE 首次编译的缓存 |
+| 首次启动 | 第一次加载要编译模型，可能要等几分钟；之后启动几秒 |
+| 开发工具 | Xcode 27、[xcodegen](https://github.com/yonaskolb/XcodeGen)；iPhone 运行需要自己的开发者签名团队 |
+| 已验证的设备 | iPhone 17 Pro Max（iOS 27）、Mac M3 Pro 36 GB（macOS 27）。其他机型没测过 |
+
 8 个座位，谁在说话就亮谁，同时显示他说的是哪种语言、说了什么。Mac 和 iPhone 都能跑，声音只在本机处理，**播到哪里才喂到哪里**（不提前算），和日常用语音识别的情形一样。
 
 <img src="docs/img/phone-8-speakers.png" width="300" alt="iPhone 上 8 人 5 种语言">
