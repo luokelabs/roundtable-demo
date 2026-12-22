@@ -27,7 +27,7 @@ public actor DiarizerEngine {
 
     /// `directory` holds the preset's .mlmodelc next to its .bin files.
     public init(preset: String, directory: URL, units: MLComputeUnits) async throws {
-        guard let config = Nemotron3Config.preset(named: preset) else { throw RoundtableError("未知预设 \(preset)") }
+        guard let config = Nemotron3Config.preset(named: preset) else { throw RoundtableError("Unknown preset \(preset)") }
         let models = try await Nemotron3Models.load(config: config, directory: directory, computeUnits: units)
         diarizer = Nemotron3Diarizer(config: config, models: models)
         latencySeconds = config.latencySeconds
@@ -60,7 +60,7 @@ public let modelFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRa
 public final class Resampler: @unchecked Sendable {
     private let converter: AVAudioConverter
     public init(from format: AVAudioFormat) throws {
-        guard let c = AVAudioConverter(from: format, to: modelFormat) else { throw RoundtableError("不支持的音频格式") }
+        guard let c = AVAudioConverter(from: format, to: modelFormat) else { throw RoundtableError("Unsupported audio format") }
         converter = c
     }
     public func convert(_ input: AVAudioPCMBuffer?) throws -> [Float] {
@@ -74,7 +74,7 @@ public final class Resampler: @unchecked Sendable {
             s.pointee = input == nil ? .endOfStream : .noDataNow
             return nil
         }
-        if status == .error { throw err ?? RoundtableError("音频转换失败") }
+        if status == .error { throw err ?? RoundtableError("Audio conversion failed") }
         return Array(UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength)))
     }
 }

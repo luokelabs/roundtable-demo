@@ -15,7 +15,7 @@ public actor Transcriber {
     /// Longer audio would not leave room for the answer in the 512-token KV cache.
     public static let maxSeconds = 18.0
 
-    private let encoder: Encoder, decoder: Decoder, mel = LogMel()
+    private let encoder: Encoder, decoder: ASRTextDecoder, mel = LogMel()
     private let embed: UnsafePointer<Float16>
     private let vocab: [Int: [UInt8]]
     private let head = [151644, 8948, 198, 151645, 198, 151644, 872, 198, 151669]   // system (empty), user, <|audio_start|>
@@ -23,10 +23,10 @@ public actor Transcriber {
     private let eos: Set<Int> = [151643, 151645], asrText = 151704
 
     /// `directory` holds cai_q4m/, e17m.mlmodelc, embed.f16 and vocab.json.
-    public init(directory: URL) async throws {
+    public init(directory: URL, gpu: Bool = false) async throws {
         setenv("MPSGRAPH_ANE_BONDED_COMPILE_MODE", "2", 1)
         let fd = open(directory.appendingPathComponent("embed.f16").path, O_RDONLY)
-        guard fd >= 0, let m = mmap(nil, 151936 * D * 2, PROT_READ, MAP_PRIVATE, fd, 0), m != MAP_FAILED else { throw RoundtableError("读不到词向量表") }
+        guard fd >= 0, let m = mmap(nil, 151936 * D * 2, PROT_READ, MAP_PRIVATE, fd, 0), m != MAP_FAILED else { throw RoundtableError("Cannot read the embedding table") }
         close(fd)
         embed = UnsafePointer(m.assumingMemoryBound(to: Float16.self))
         let words = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: directory.appendingPathComponent("vocab.json")))
@@ -37,9 +37,12 @@ public actor Transcriber {
             else { byte[Unicode.Scalar(extra)!] = UInt8(b); extra += 1 }
         }
         vocab = Dictionary(uniqueKeysWithValues: words.map { w, id in (id, w.unicodeScalars.compactMap { byte[$0] }) })
-        encoder = try Encoder(url: directory.appendingPathComponent("e17m.mlmodelc"), gpu: false)
+        encoder = try Encoder(url: directory.appendingPathComponent("e17m.mlmodelc"), gpu: gpu)
         let dir = directory.appendingPathComponent("cai_q4m")
-        do { decoder = try await Decoder(dir: dir, gpu: false) } catch {
+        if gpu {
+            // GPU: the MLX decoder (an ANE-shaped Core AI program forced onto the GPU is far slower).
+            decoder = try MLXASRDecoder(url: directory.appendingPathComponent("mlx_q4m/decoder.safetensors"))
+        } else { do { decoder = try await Decoder(dir: dir, gpu: false) } catch {
             // A stale Core AI compile cache (after a reinstall) fails the load: clear this app's own cache and recompile.
             #if os(iOS)
             for d in [FileManager.SearchPathDirectory.cachesDirectory, .applicationSupportDirectory] {
@@ -49,7 +52,7 @@ public actor Transcriber {
             throw error
             #endif
             decoder = try await Decoder(dir: dir, gpu: false)
-        }
+        } }
     }
 
     private func decode(_ ids: ArraySlice<Int>) -> String {
@@ -80,14 +83,7 @@ public actor Transcriber {
     }
 }
 
-private let languageNames: [String: String] = [
-    "Chinese": "中文", "English": "英语", "Cantonese": "粤语", "Arabic": "阿拉伯语", "German": "德语", "French": "法语",
-    "Spanish": "西班牙语", "Portuguese": "葡萄牙语", "Indonesian": "印尼语", "Italian": "意大利语", "Korean": "韩语", "Russian": "俄语",
-    "Thai": "泰语", "Vietnamese": "越南语", "Japanese": "日语", "Turkish": "土耳其语", "Hindi": "印地语", "Malay": "马来语",
-    "Dutch": "荷兰语", "Swedish": "瑞典语", "Danish": "丹麦语", "Finnish": "芬兰语", "Polish": "波兰语", "Czech": "捷克语",
-    "Filipino": "菲律宾语", "Persian": "波斯语", "Greek": "希腊语", "Romanian": "罗马尼亚语", "Hungarian": "匈牙利语", "Macedonian": "马其顿语",
-]
 /// The model may name two languages ("Chinese,English") for mixed speech.
 public func languageLabel(_ s: String) -> String {
-    s.split(separator: ",").map { languageNames[$0.trimmingCharacters(in: .whitespaces)] ?? String($0) }.joined(separator: "/")
+    s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "/")
 }
