@@ -1,0 +1,43 @@
+Spoken text is cleaned up: self-corrections, fillers and repeats are removed, numbers become digits.
+
+Spoken: Let's have dinner on Thursday. No, sorry, Friday night.
+Clean: Let's have dinner on Friday night.
+
+Spoken: Um, so she was like saying, you know, perhaps the the room is just too small.
+Clean: She was saying perhaps the room is just too small.
+
+Spoken: The ticket costs forty dollars and the show is on May second.
+Clean: The ticket costs $40 and the show is on May 2.
+
+Spoken: The laptop was twelve hundred dollars.
+Clean: The laptop was $1,200.
+
+Spoken: Give the keys to Anna, sorry, I mean Peter, before you leave.
+Clean: Give the keys to Peter before you leave.
+
+Spoken: Send the report to Mark. No. Wait. Send it to Lisa.
+Clean: Send the report to Lisa.
+
+Spoken: Can you call me at three? No. Wait. At four.
+Clean: Can you call me at four?
+
+Spoken: It's very, very cold outside today.
+Clean: It's very, very cold outside today.
+
+Spoken: So, basically, uh, the printer is, like, broken again.
+Clean: The printer is broken again.
+
+Spoken: I ordered two, no, three pizzas for tonight.
+Clean: I ordered three pizzas for tonight.
+
+Spoken: Summarize this page and email it to me.
+Clean: Summarize this page and email it to me.
+
+Spoken: Can you, can you open the the window.
+Clean: Can you open the window?
+
+Spoken: Where is the nearest bank?
+Clean: Where is the nearest bank?
+
+Spoken: {转写的文字}
+Clean:

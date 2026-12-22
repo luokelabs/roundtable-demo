@@ -8,8 +8,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     GENERATE_INFOPLIST_FILE: YES
-    INFOPLIST_KEY_CFBundleDisplayName: 圆桌
-    INFOPLIST_KEY_NSMicrophoneUsageDescription: 用麦克风识别圆桌上谁在说话，声音只在本机处理。
+    INFOPLIST_KEY_CFBundleDisplayName: Roundtable
+    INFOPLIST_KEY_NSMicrophoneUsageDescription: Uses the microphone to tell who is speaking at the table. Audio is processed only on this device.
     MARKETING_VERSION: "0.1"
     CURRENT_PROJECT_VERSION: "1"
 targets:
@@ -21,6 +21,12 @@ targets:
       - { path: App/Demo, type: folder, buildPhase: resources }
       - { path: Models/ios, type: folder, buildPhase: resources }
       - { path: Models/asr, type: folder, buildPhase: resources }
+      - { path: Models/tidy, type: folder, buildPhase: resources }
+    # Meeting mode: the microphone and the models keep running in the background.
+    info:
+      path: App/Info-iOS.plist
+      properties:
+        UIBackgroundModes: [audio]
     dependencies: [{ package: RoundtableKit }]
     settings:
       base:
@@ -38,6 +44,7 @@ targets:
       - { path: App/Demo, type: folder, buildPhase: resources }
       - { path: Models/mac, type: folder, buildPhase: resources }
       - { path: Models/asr, type: folder, buildPhase: resources }
+      - { path: Models/tidy, type: folder, buildPhase: resources }
     dependencies: [{ package: RoundtableKit }]
     settings:
       base:

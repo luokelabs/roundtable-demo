@@ -48,23 +48,26 @@ public struct RoundtableView: View {
             try? FileManager.default.removeItem(at: copy)
             if (try? FileManager.default.copyItem(at: url, to: copy)) != nil { session.play(copy) }
         }
-        .alert("给这位发言人起名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("名字", text: $draft)
-            Button("确定") { if let i = renaming, !draft.isEmpty { session.names[i] = draft }; renaming = nil }
-            Button("取消", role: .cancel) { renaming = nil }
+        .alert("Name this speaker", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $draft)
+            Button("OK") { if let i = renaming, !draft.isEmpty { session.names[i] = draft }; renaming = nil }
+            Button("Cancel", role: .cancel) { renaming = nil }
         }
     }
 
     private var controls: some View {
         HStack(spacing: 10) {
             if session.running {
-                Button { session.stop() } label: { Label("停止", systemImage: "stop.fill") }.buttonStyle(.borderedProminent)
+                Button { session.stop() } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(.borderedProminent)
             } else {
                 if let demo {
-                    Button { session.play(demo) } label: { Label("示例", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
+                    Button { session.play(demo) } label: { Label("Demo", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
                 }
-                Button { Task { await session.listen() } } label: { Label("麦克风", systemImage: "mic.fill") }.buttonStyle(.bordered)
-                Button { picking = true } label: { Label("录音", systemImage: "folder") }.buttonStyle(.bordered)
+                Button { Task { await session.listen() } } label: { Label("Mic", systemImage: "mic.fill") }.buttonStyle(.bordered)
+                #if os(iOS)
+                Button { Task { await session.listen(meeting: true) } } label: { Label("Meeting", systemImage: "phone.bubble.fill") }.buttonStyle(.bordered)
+                #endif
+                Button { picking = true } label: { Label("File", systemImage: "folder") }.buttonStyle(.bordered)
             }
         }
         .disabled(!session.ready || !session.asrReady)
@@ -90,7 +93,7 @@ private struct TableView: View {
                 VStack(spacing: 4) {
                     Text(now.isEmpty ? " " : now.map { session.names[$0] }.joined(separator: "、"))
                         .font(.headline).multilineTextAlignment(.center)
-                    Text(now.count > 1 ? "\(now.count) 人同时说话" : "已识别 \(session.heard.count) 人").font(.caption).foregroundStyle(.secondary)
+                    Text(now.count > 1 ? "\(now.count) speaking at once" : "\(session.heard.count) speakers found").font(.caption).foregroundStyle(.secondary)
                     Text(clock(session.playhead)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .frame(width: max(0, (rx - seat) * 1.6)).position(c)
@@ -119,7 +122,7 @@ private struct Seat: View {
                     .foregroundStyle(heard ? Color.white : Color(white: 0.4))
             }
             .frame(width: size * 0.82, height: size * 0.82)
-            Text(heard ? name : "空位").font(.caption2).lineLimit(1).foregroundStyle(heard ? .primary : .secondary)
+            Text(heard ? name : "Empty").font(.caption2).lineLimit(1).foregroundStyle(heard ? .primary : .secondary)
             Text(heard ? (language.map { $0 + " · " } ?? "") + clock(seconds) : " ")
                 .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
                 .foregroundStyle(language == nil ? Color.secondary : color)
@@ -128,7 +131,7 @@ private struct Seat: View {
         .animation(.easeOut(duration: 0.15), value: on)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(heard ? name : "空位")\(language.map { "，" + $0 } ?? "")\(on ? "，正在说话" : "")")
+        .accessibilityLabel("\(heard ? name : "Empty seat")\(language.map { ", " + $0 } ?? "")\(on ? ", speaking" : "")")
     }
 }
 
@@ -140,7 +143,7 @@ private struct TranscriptView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if lines.isEmpty && session.pending == nil { Text("说的话会显示在这里").font(.footnote).foregroundStyle(.secondary) }
+                    if lines.isEmpty && session.pending == nil { Text("What people say will appear here").font(.footnote).foregroundStyle(.secondary) }
                     ForEach(lines) { u in
                         HStack(alignment: .top, spacing: 8) {
                             RoundedRectangle(cornerRadius: 2).fill(palette[u.speaker]).frame(width: 3)
@@ -165,7 +168,7 @@ private struct TranscriptView: View {
                             RoundedRectangle(cornerRadius: 2).fill(Color(white: 0.4)).frame(width: 3)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
-                                    Text("正在判断是谁…").foregroundStyle(.secondary)
+                                    Text("Working out who…").foregroundStyle(.secondary)
                                     if !p.language.isEmpty { Text(languageLabel(p.language)).padding(.horizontal, 6).padding(.vertical, 1).background(Color(white: 0.25), in: Capsule()) }
                                 }
                                 .font(.caption2)
@@ -183,8 +186,8 @@ private struct TranscriptView: View {
         }
     }
     private func line(_ u: Utterance) -> String {
-        guard let t = u.transcript else { return "识别中…" }
-        return t.text.isEmpty ? "（没听清）" : t.text
+        guard let t = u.transcript else { return "Transcribing…" }
+        return t.text.isEmpty ? "(inaudible)" : t.text
     }
 }
 

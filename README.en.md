@@ -1,0 +1,117 @@
+# Roundtable Demo
+
+[中文](README.md) | English
+
+## Requirements
+
+| Item | Requirement |
+|---|---|
+| OS | iOS 27 / iPadOS 27 / macOS 27 or later (Core AI starts at 27) |
+| Chip | Apple silicon with a Neural Engine (ANE): A-series or M-series iPhone / iPad, M-series Mac. Intel Macs are not supported |
+| Memory | About 2.0 GB on iPhone during playback; the first two launches after a reinstall peak at about 3.1 GB. The default per-app limit is about 3.3 GB, so a device with 8 GB or more is recommended. These numbers were measured with the Roundtable page only. With the tidy model added, the Transcribe page uses about 2.4 GB while running and peaks at 2.6 GB (signed with the `increased-memory-limit` entitlement; the first two launches after a reinstall were not measured separately) |
+| Storage | About 3.3 GB of models (about 1.5 GB more for the GPU comparison), plus room for the cache of the first ANE compile |
+| First launch | The models are compiled on first load, which can take a few minutes; later launches take a few seconds |
+| Tools | Xcode 27 and [xcodegen](https://github.com/yonaskolb/XcodeGen); running on iPhone needs your own signing team |
+| Tested devices | iPhone 17 Pro Max (iOS 27) and Mac M3 Pro 36 GB (macOS 27). Nothing else has been tested |
+
+Eight seats at a table: whoever is speaking lights up, along with the language they are speaking and what they said. It runs on Mac and iPhone, and audio is processed only on the device. **Audio is fed to the models only as it plays** (nothing is computed ahead), just like everyday live speech recognition.
+
+<img src="docs/img/phone-8-speakers.png" width="300" alt="8 speakers in 5 languages on iPhone">
+
+Measured results are in [docs/results.md](docs/results.md) (in Chinese).
+
+## Two models, one audio stream
+
+| Part | Model | Runs on |
+|---|---|---|
+| Who is speaking (up to 8 people) | NVIDIA Nemotron 3 Diarization, in FluidAudio's Core ML version. Mac uses `fast32` (193 MB), iPhone uses `fast32-split-w8a8` (97 MB, int8) | ANE |
+| What was said, and in which language | Qwen3-ASR-1.7B: Core ML encoder (fp16, 606 MB, 8-second window) + Core AI decoder (4-bit lookup-table quantization, `down_proj` kept at int8, 992 MB) + embedding table (fp16, mmap) | ANE |
+
+- The prompt no longer forces `language Chinese`. The model writes `language X<asr_text>text` itself, which gives us the language.
+- Live text: the current utterance is recognized again about every 0.4 s. The previous result is used as a draft and verified in one pass (up to 64 tokens), so repeating the work is cheap. When the utterance ends, it is recognized once more in full for the final text.
+- The speaker model outputs a block every 2.56 s with a latency of 2.88 s, so the seat lights lag the text by about 3 s. Until it decides, the text is shown under "Working out who…".
+
+## Transcribe page
+
+The second tab. Record or play a sample: it transcribes as you listen and turns speech into clean written sentences (self-corrections, fillers and repeats are removed, numbers become digits).
+
+- Transcription uses the same Qwen3-ASR-1.7B as above; tidying uses Qwen3.5-0.8B (Core AI, 4-bit lookup-table quantization). Both run on the ANE by default.
+- What has been heard so far is transcribed and tidied again about every 0.3 s. On an unfinished sentence the tidied text sometimes contains words that were not said; it corrects itself once the sentence is complete.
+- The tidy prompt is [docs/tidy-prompt.txt](docs/tidy-prompt.txt). It has English examples only for now.
+
+On iPhone 17 Pro Max, 4 English samples, 6 runs each (2026-12-21):
+
+| | All on ANE | All on GPU (MLX) |
+|---|---|---|
+| Correct tidied results | 24/24 | 24/24 |
+| Average per transcription / tidy | 201 / 64 ms | 305 / 112 ms |
+| Average from end of playback to final result | 0.28 s | 0.55 s |
+| Whole-device power | 5.62 W | 8.39 W |
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `App/RoundtableApp.swift` | App entry point (shared by Mac and iPhone) |
+| `Kit/Sources/RoundtableKit/` | Engine and UI: `Session.swift` (the feed-as-it-plays pipeline), `Engine.swift` (speakers), `Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift` (speech recognition), `RoundtableView.swift` (Roundtable UI), `TidyView.swift` / `Tidy.swift` (Transcribe page), `AneTree.swift` (tidy model on the ANE), `Qwen35Small.swift` / `MLXASR.swift` (GPU versions of tidying and transcription), `Placement.swift` (checks whether a model runs on ANE, GPU or CPU), `Memory.swift` |
+| `Kit/Sources/rtbench/` | Command-line test: speakers and transcription |
+| `Kit/Sources/tidybench/` | Command-line test: tidying |
+| `docs/tidy-prompt.txt` | Prompt for the tidy model |
+| `tools/make_demo.py` | Generates multi-speaker recordings and reference answers with macOS speech synthesis |
+| `tools/score.py` | Scores DER, speaker count and language |
+| `docs/results.md` | Measured results |
+
+## Running it
+
+You need Xcode 27 (iOS 27 / macOS 27, required by Core AI) and [xcodegen](https://github.com/yonaskolb/XcodeGen).
+
+1. **Add the models** (not in the repository; about 3.3 GB for the default setup):
+   - `Models/mac/`: `Nemotron3Diarizer_fast32.mlmodelc` and `learnable_sil_emb.bin` from [FluidInference's Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference).
+   - `Models/ios/`: `Nemotron3Diarizer_s32_split_w8a8.mlmodelc`, `learnable_sil_emb.bin` and `pre_encode_proj_t.bin` from the same place.
+   - `Models/asr/`: `e17m.mlmodelc` (encoder), `cai_q4m/` (Core AI decoder), `embed.f16` and `vocab.json`. We exported these ourselves during the ANE evaluation; the export scripts and process are in the research notes (luoke-research-private) and in `~/lk-asr-ane/` on the mini.
+   - `Models/tidy/`: the tidy model, laid out as below. `tokenizer.json` is the original one from Qwen3.5-0.8B. `ane/` is our own export with no public download; ask the maintainers for it.
+
+     ```
+     Models/tidy/
+     ├── tokenizer.json
+     ├── prompt.txt                  # cp docs/tidy-prompt.txt Models/tidy/prompt.txt
+     └── ane/
+         ├── embed_tokens_fp16.npy   # embedding table, 485 MB
+         └── lut4_c3p/               # 368 MB
+             ├── manifest.json
+             ├── chunk_L00-07.aimodel, chunk_L08-15.aimodel, chunk_L16-23.aimodel
+             └── head.aimodel
+     ```
+   - Only needed for the GPU comparison:
+     - `Models/tidy/model.safetensors` (404 MB, for `--tidy-gpu`): the 4-bit Qwen3.5-0.8B from mlx-community.
+     - `Models/asr/mlx_q4m/` (1.1 GB, for `--asr-gpu`): `decoder.safetensors` and `quant.json`. We converted these ourselves (4-bit, `down_proj` 8-bit); ask the maintainers for them too.
+
+     `Models/asr` and `Models/tidy` are bundled into the app as whole folders, so leave these two out unless you are comparing.
+2. **Add the sample recordings**: `App/Demo/roundtable.wav` (16 kHz mono). We use "GTC Berlin · Five languages" from NVIDIA's demo page (huggingface.co/spaces/nvidia/nemotron-diarization). **That page states no license, so the recording is not in the repository. Use an app that contains it only for demos on your own devices, and do not distribute it.** You can also generate your own with `tools/make_demo.py`.
+   The Transcribe page samples are `App/Demo/tidy/1.wav` to `4.wav`, also not in the repository. Record four English sentences of your own and put them there; the buttons are named Self-correction, Fillers, Repeats and Numbers, in that order. A missing file only means one button fewer; recording still works.
+3. Run `xcodegen` to generate the project, open `Roundtable.xcodeproj`, and run `Roundtable-iOS` or `Roundtable-macOS`. For iPhone, change to your own signing team. In our tests we also added the `com.apple.developer.kernel.increased-memory-limit` entitlement; it is not set in `project.yml`, so add it yourself.
+
+Launch arguments: `--autoplay` plays the bundled sample, `--play <file>` plays a given recording, `--log` prints every recognition result, `--placement` prints whether each model really runs on ANE, GPU or CPU, and `--mem` prints memory use. For the Transcribe page: `--tidy-all` plays the samples twice, `--tidy-bench <rounds>` runs them silently at real-time speed and records timing and power, and `--asr-gpu` / `--tidy-gpu` move transcription / tidying to the GPU.
+
+Command-line test:
+
+```bash
+cd Kit && swift build -c release && cd ..
+Kit/.build/release/rtbench Models/mac fast32 all <audio> out.json Models/asr
+python3 tools/score.py <reference.json> out.json
+```
+
+The tidy test has to be built with xcodebuild (`swift build` cannot build MLX's GPU programs). Each input file holds one transcribed sentence; drop `ANE=1` for the GPU version:
+
+```bash
+cd Kit && xcodebuild -scheme tidybench -destination 'platform=macOS' -configuration Release -derivedDataPath ../build/dd-mac build && cd ..
+ANE=1 build/dd-mac/Build/Products/Release/tidybench Models/tidy <text.txt>
+```
+
+## License
+
+- Nemotron 3 Diarization: NVIDIA OpenMDW License v1.1. The Core ML conversion and runtime come from [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache 2.0, pinned to commit `21da845`).
+- Qwen3-ASR-1.7B: Apache 2.0.
+- Qwen3.5-0.8B: see the license on the model's release page.
+- [MLX Swift](https://github.com/ml-explore/mlx-swift): MIT.
+- The code in this repository is for internal use only.

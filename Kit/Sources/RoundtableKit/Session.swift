@@ -7,15 +7,15 @@ import Foundation
 
 @MainActor
 public final class RoundtableSession: ObservableObject {
-    public enum Source: Equatable { case none, file(String), microphone }
+    public enum Source: Equatable { case none, file(String), microphone, meeting }
 
-    @Published public private(set) var status = "正在加载模型…"
-    @Published public private(set) var asrStatus = "语音识别：正在加载…"
+    @Published public private(set) var status = "Loading models…"
+    @Published public private(set) var asrStatus = "Speech recognition: loading…"
     @Published public private(set) var ready = false
     @Published public private(set) var asrReady = false
     @Published public private(set) var running = false
     @Published public private(set) var source: Source = .none
-    @Published public var names: [String] = (1...speakerSlots).map { "发言人 \($0)" }
+    @Published public var names: [String] = (1...speakerSlots).map { "Speaker \($0)" }
     /// [frames * 8], 10 ms per frame.
     @Published public private(set) var activity: [Float] = []
     /// Seconds of audio heard so far.
@@ -32,6 +32,7 @@ public final class RoundtableSession: ObservableObject {
     private var ticker: AnyCancellable?
     private var player: AVAudioPlayer?
     private var mic: AVAudioEngine?
+    private var micObservers: [NSObjectProtocol] = []
     private var countedFrames = 0
     private var cutter = UtteranceCutter()
     private var queue: [Utterance] = []
@@ -64,18 +65,21 @@ public final class RoundtableSession: ObservableObject {
         guard engine == nil else { return }
         do {
             engine = try await DiarizerEngine(preset: preset, directory: directory, units: units)
-            ready = true; status = "说话人模型已就绪"
-        } catch { status = "模型加载失败：\(error.localizedDescription)" }
+            ready = true; status = "Speaker model ready"
+        } catch { status = "Failed to load model: \(error.localizedDescription)" }
     }
 
-    public func loadRecognizer(directory: URL) async {
+    /// The loaded speech recognizer, shared with the transcribe + tidy page.
+    public var recognizer: Transcriber? { asr }
+
+    public func loadRecognizer(directory: URL, gpu: Bool = false) async {
         guard asr == nil else { return }
         do {
-            let t = Date(), a = try await Transcriber(directory: directory)
+            let t = Date(), a = try await Transcriber(directory: directory, gpu: gpu)
             _ = try await a.transcribe([Float](repeating: 0, count: 16000))   // first call is slow
             asr = a; asrReady = true
-            asrStatus = String(format: "语音识别已就绪（加载 %.0f 秒）", Date().timeIntervalSince(t))
-        } catch { asrStatus = "语音识别加载失败：\(error)" }
+            asrStatus = String(format: "Speech recognition ready (loaded in %.0f s)", Date().timeIntervalSince(t))
+        } catch { asrStatus = "Failed to load speech recognition: \(error)" }
     }
 
     // MARK: live input
@@ -97,11 +101,12 @@ public final class RoundtableSession: ObservableObject {
         player?.stop(); player = nil
         if let mic { mic.inputNode.removeTap(onBus: 0); mic.stop() }
         mic = nil
+        micObservers.forEach(NotificationCenter.default.removeObserver); micObservers = []
         pending = nil
         running = false
     }
 
-    private func fail(_ e: Error) { stop(); status = "出错：\(e.localizedDescription)" }
+    private func fail(_ e: Error) { print("FAIL \(e)"); fflush(stdout); stop(); status = "Error: \(e.localizedDescription)" }
 
     /// Runs the diarizer over audio pieces in the order they were heard. The last piece is marked final.
     private func consume(_ stream: AsyncStream<(samples: [Float], final: Bool)>, run: Int) {
@@ -117,7 +122,11 @@ public final class RoundtableSession: ObservableObject {
                     let fresh = try await engine.feed(piece.samples, final: piece.final)
                     if runID != run { return }
                     if !fresh.isEmpty || piece.final { track(fresh, final: piece.final) }
-                    if piece.final { running = false; count(); pending = nil; status = "播放结束"; pump() }
+                    if piece.final {
+                        running = false; count(); pending = nil
+                        status = "Playback finished"
+                        pump()
+                    }
                 }
             } catch { if runID == run { fail(error) } }
         }
@@ -130,7 +139,7 @@ public final class RoundtableSession: ObservableObject {
             do {
                 let samples = try await Task.detached { try loadSamples(url) }.value
                 guard runID == run else { return }
-                guard !samples.isEmpty else { throw RoundtableError("音频是空的") }
+                guard !samples.isEmpty else { throw RoundtableError("The audio is empty") }
                 #if os(iOS)
                 try AVAudioSession.sharedInstance().setCategory(.playback)
                 try AVAudioSession.sharedInstance().setActive(true)
@@ -138,9 +147,9 @@ public final class RoundtableSession: ObservableObject {
                 let p = try AVAudioPlayer(contentsOf: url)
                 let (stream, push) = AsyncStream<(samples: [Float], final: Bool)>.makeStream()
                 consume(stream, run: run)
-                guard p.play() else { throw RoundtableError("无法播放") }
+                guard p.play() else { throw RoundtableError("Cannot play the audio") }
                 player = p
-                status = String(format: "边播边识别，座位灯光晚约 %.1f 秒", latency)
+                status = String(format: "Recognizing while playing; seat lights lag by about %.1f s", latency)
                 var fed = 0
                 tick { [weak self] in
                     guard let self, let p = self.player else { return }
@@ -157,35 +166,70 @@ public final class RoundtableSession: ObservableObject {
         }
     }
 
-    public func listen() async {
+    /// The microphone. In meeting mode the session lets other apps play and record at the same time and keeps running
+    /// in the background (UIBackgroundModes audio), so a meeting app on speaker can be in front while we listen.
+    public func listen(meeting: Bool = false) async {
+        print("MIC listen meeting=\(meeting) ready=\(ready)"); fflush(stdout)
         guard ready else { return }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else { status = "没有麦克风权限"; return }
-        let run = begin(.microphone)
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        print("MIC permission \(granted)"); fflush(stdout)
+        guard granted else { status = "No microphone permission"; return }
+        let run = begin(meeting ? .meeting : .microphone)
         do {
             #if os(iOS)
-            try AVAudioSession.sharedInstance().setCategory(.record, mode: .measurement)
-            try AVAudioSession.sharedInstance().setActive(true)
+            let session = AVAudioSession.sharedInstance()
+            if meeting {
+                try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker])
+            } else {
+                try session.setCategory(.record, mode: .measurement)
+            }
+            try session.setActive(true)
             #endif
             let recorder = AVAudioEngine()
             let format = recorder.inputNode.outputFormat(forBus: 0)
-            guard format.sampleRate > 0 else { throw RoundtableError("没有可用的麦克风") }
+            guard format.sampleRate > 0 else { throw RoundtableError("No microphone available") }
             let rs = try Resampler(from: format)
             let (stream, push) = AsyncStream<(samples: [Float], final: Bool)>.makeStream()
+            let level = MicLevel(enabled: meeting)
             recorder.inputNode.installTap(onBus: 0, bufferSize: 4800, format: format) { buffer, _ in
-                if let s = try? rs.convert(buffer), !s.isEmpty { push.yield((s, false)) }
+                if let s = try? rs.convert(buffer), !s.isEmpty { level.add(s); push.yield((s, false)) }
             }
             try recorder.start()
+            print("MIC recorder started, \(format.sampleRate) Hz"); fflush(stdout)
             mic = recorder
-            status = String(format: "正在听，座位灯光晚约 %.1f 秒", latency)
-            consume(stream, run: run)
-            var last = Date()
-            tick { [weak self] in
-                guard let self else { return }
-                // Smooth clock that stays on the audio actually received.
-                let now = Date(), real = Double(self.offset + self.heardAudio.count) / 16000
-                self.playhead = min(real + 0.1, max(real - 0.3, self.playhead + now.timeIntervalSince(last))); last = now
+            status = meeting ? String(format: "Meeting mode: keeps listening in the background. Seat lights lag by about %.1f s", latency)
+                             : String(format: "Listening; seat lights lag by about %.1f s", latency)
+            #if os(iOS)
+            if meeting {
+                // A call can take the audio session away; take it back and restart the recorder when allowed.
+                let restart: @Sendable (Notification) -> Void = { [weak self] n in
+                    print("MIC event \(n.name.rawValue) \(n.userInfo ?? [:])"); fflush(stdout)
+                    Task { @MainActor in
+                        guard let self, self.runID == run, let mic = self.mic, !mic.isRunning else { return }
+                        try? AVAudioSession.sharedInstance().setActive(true)
+                        do { try mic.start(); print("MIC restarted"); fflush(stdout) } catch { print("MIC restart failed: \(error)"); fflush(stdout) }
+                    }
+                }
+                let nc = NotificationCenter.default
+                micObservers = [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
+                                AVAudioSession.mediaServicesWereResetNotification, .AVAudioEngineConfigurationChange].map {
+                    nc.addObserver(forName: $0, object: nil, queue: nil, using: restart)
+                }
             }
+            #endif
+            consume(stream, run: run)
+            liveClock()
         } catch { fail(error) }
+    }
+
+    /// Smooth clock that stays on the audio actually received.
+    private func liveClock() {
+        var last = Date()
+        tick { [weak self] in
+            guard let self else { return }
+            let now = Date(), real = Double(self.offset + self.heardAudio.count) / 16000
+            self.playhead = min(real + 0.1, max(real - 0.3, self.playhead + now.timeIntervalSince(last))); last = now
+        }
     }
 
     // MARK: results

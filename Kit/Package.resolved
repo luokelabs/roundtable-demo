@@ -1,5 +1,5 @@
 {
-  "originHash" : "a0f6ad5c930d0391c840317ab77398b791bab0957731446eb8cb3b059a1e491d",
+  "originHash" : "4e465f7635c579d9ad5300bf62710d7b6bc703df216e33f7c9ccac20b8c63ab5",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -7,6 +7,24 @@
       "location" : "https://github.com/FluidInference/FluidAudio",
       "state" : {
         "revision" : "21da845be254c736aa7f02e68e0b5e129f8deb6f"
+      }
+    },
+    {
+      "identity" : "mlx-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ml-explore/mlx-swift",
+      "state" : {
+        "revision" : "19601207e9a0de51e03ee6ec0c3c5f3784275075",
+        "version" : "0.32.3"
+      }
+    },
+    {
+      "identity" : "swift-numerics",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-numerics",
+      "state" : {
+        "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
+        "version" : "1.1.1"
       }
     }
   ],
