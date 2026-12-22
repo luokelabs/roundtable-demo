@@ -9,6 +9,8 @@ public struct Transcript: Codable, Equatable, Sendable {
     public let ms: Double
     /// Raw answer, to be passed back as the draft for a longer version of the same audio.
     public var tokens: [Int] = []
+    /// The text piece by piece with probabilities and alternatives; nil unless asked for (and always nil on the GPU).
+    public var segments: [TranscriptSegment]?
 }
 
 public actor Transcriber {
@@ -59,7 +61,8 @@ public actor Transcriber {
         String(decoding: ids.flatMap { vocab[$0] ?? [] }, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    public func transcribe(_ samples: [Float], draft: [Int] = []) async throws -> Transcript {
+    /// `alternatives`: also fill in `Transcript.segments`. The text is the same either way.
+    public func transcribe(_ samples: [Float], draft: [Int] = [], alternatives: AlternativeOptions? = nil) async throws -> Transcript {
         let t0 = nowMs()
         let x = Array(samples.prefix(Int(Self.maxSeconds * 16000)))
         let (m, frames) = mel(x)
@@ -75,11 +78,13 @@ public actor Transcriber {
         }
         func rows(_ ids: [Int]) -> [Float16] { ids.flatMap { UnsafeBufferPointer(start: embed + $0 * D, count: D) } }
         let budget = 24 + Int(Double(x.count) / 16000 * 10)       // stops runaway repetition on noise
-        let ids = try await decoder.generate(rows(head) + audio + rows(tail), E: embed, eos: eos, maxNew: budget, draft: draft)
+        let (ids, stats) = try await decoder.generate(rows(head) + audio + rows(tail), E: embed, eos: eos, maxNew: budget, draft: draft, topK: alternatives?.topK ?? 0)
+        let cut = ids.firstIndex(of: asrText), body = cut.map { $0 + 1 } ?? 0
+        let segments = stats.count == ids.count ? alternatives.map { makeSegments(ids[body...], stats[body...], vocab: vocab, options: $0) } : nil
         let ms = nowMs() - t0
-        guard let cut = ids.firstIndex(of: asrText) else { return Transcript(language: "", text: decode(ids[...]), ms: ms, tokens: ids) }
+        guard let cut else { return Transcript(language: "", text: decode(ids[...]), ms: ms, tokens: ids, segments: segments) }
         let lang = decode(ids[..<cut]).replacingOccurrences(of: "language", with: "").trimmingCharacters(in: .whitespaces)
-        return Transcript(language: lang == "None" ? "" : lang, text: decode(ids[(cut + 1)...]), ms: ms, tokens: ids)
+        return Transcript(language: lang == "None" ? "" : lang, text: decode(ids[body...]), ms: ms, tokens: ids, segments: segments)
     }
 }
 

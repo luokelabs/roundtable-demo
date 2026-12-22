@@ -1,9 +1,27 @@
+// rtbench alternatives <recognizer dir> <audio>...: one JSON line per file with the text, its segments and their alternatives.
 // rtbench <model dir> <preset> <all|ane|gpu|cpu> <audio> [out.json]: streams a file through the engine, 0.5 s at a time.
 import CoreML
 import Foundation
 import RoundtableKit
 
 let a = CommandLine.arguments
+if a.count > 3, a[1] == "alternatives" {
+    struct Line: Encodable { let file, language, text: String; let segments: [TranscriptSegment]; let ms, plainMs, draftMs: Double; let same, draftSame: Bool }
+    let asr = try await Transcriber(directory: URL(fileURLWithPath: a[2]))
+    _ = try await asr.transcribe([Float](repeating: 0, count: 16000), alternatives: .init())   // first call is slow
+    let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    for f in a[3...] {
+        let x = try loadSamples(URL(fileURLWithPath: f))
+        // Also without alternatives, and with the answer as its own draft: the text must not change.
+        let plain = try await asr.transcribe(x), r = try await asr.transcribe(x, alternatives: .init())
+        let d = try await asr.transcribe(x, draft: r.tokens, alternatives: .init())
+        let s = r.segments ?? []
+        print(String(decoding: try enc.encode(Line(file: f, language: r.language, text: r.text, segments: s, ms: r.ms, plainMs: plain.ms, draftMs: d.ms,
+            same: plain.tokens == r.tokens && s.map(\.text).joined() == r.text,
+            draftSame: d.tokens == r.tokens && d.segments?.map(\.text) == s.map(\.text))), as: UTF8.self))
+    }
+    exit(0)
+}
 guard a.count >= 5 else { print("usage: rtbench <model dir> <preset> <all|ane|gpu|cpu> <audio> [out.json]"); exit(2) }
 let units: MLComputeUnits = ["ane": .cpuAndNeuralEngine, "gpu": .cpuAndGPU, "cpu": .cpuOnly][a[3]] ?? .all
 func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }

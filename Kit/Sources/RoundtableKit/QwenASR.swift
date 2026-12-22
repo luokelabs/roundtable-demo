@@ -77,7 +77,8 @@ final class Decoder {
 
     /// Greedy decoding. `draft` is a guess at the answer (the previous partial result): its tokens are checked up to 64
     /// per call, so re-recognising a growing sentence only pays for what changed. The output is the same as without it.
-    func generate(_ emb: [Float16], E: UnsafePointer<Float16>, eos: Set<Int>, maxNew: Int, draft: [Int] = []) async throws -> [Int] {
+    /// With `topK` > 0 it also returns one `TokenStat` per token.
+    func generate(_ emb: [Float16], E: UnsafePointer<Float16>, eos: Set<Int>, maxNew: Int, draft: [Int] = [], topK: Int = 0) async throws -> (ids: [Int], stats: [TokenStat]) {
         let N = emb.count / D
         let e = UnsafeMutablePointer<Float16>.allocate(capacity: max(emb.count, T * D)); e.initialize(repeating: 0, count: max(emb.count, T * D))
         defer { e.deallocate() }
@@ -86,7 +87,13 @@ final class Decoder {
         while s0 < N { n = min(T, N - s0); try await step(e + s0 * D, start: s0, n: n, head: false); s0 += T }
         for d in 0..<D { hx1.p[d * hx1.strides[1]] = yLast.p[d * yLast.strides[1] + (n - 1)] }
         try await head1.run()
-        var nxt = amax(lg1, 0), out: [Int] = [], drafting = true
+        var stats: [TokenStat] = [], pending: TokenStat?     // pending: belongs to nxt, which is not in `out` yet
+        func pick(_ parts: [Buf], _ t: Int) -> Int {
+            guard topK > 0 else { return amax(parts, t) }
+            let r = topTokens(parts, t, k: topK); pending = r.stat
+            return r.id
+        }
+        var nxt = pick(lg1, 0), out: [Int] = [], drafting = true
         let limit = min(maxNew, CAP - N - T)
         while !eos.contains(nxt) && out.count < limit {
             var batch = [nxt]
@@ -95,11 +102,12 @@ final class Decoder {
             for (i, id) in batch.enumerated() { (e + i * D).update(from: E + id * D, count: D) }
             try await step(e, start: N + out.count, n: batch.count, head: true)
             for i in 0..<batch.count {
-                out.append(batch[i]); nxt = amax(lg64, i)
+                out.append(batch[i]); if let s = pending { stats.append(s) }
+                nxt = pick(lg64, i)
                 if i + 1 < batch.count, nxt != batch[i + 1] { break }
             }
         }
-        return out
+        return (out, stats)
     }
 }
 
