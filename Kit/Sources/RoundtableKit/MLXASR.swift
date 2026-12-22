@@ -6,7 +6,7 @@ import MLX
 import MLXNN
 
 protocol ASRTextDecoder: AnyObject {
-    func generate(_ emb: [Float16], E: UnsafePointer<Float16>, eos: Set<Int>, maxNew: Int, draft: [Int]) async throws -> [Int]
+    func generate(_ emb: [Float16], E: UnsafePointer<Float16>, eos: Set<Int>, maxNew: Int, draft: [Int], topK: Int) async throws -> (ids: [Int], stats: [TokenStat])
 }
 extension Decoder: ASRTextDecoder {}
 
@@ -73,7 +73,8 @@ final class MLXASRDecoder: ASRTextDecoder {
     }
 
     /// Greedy, the draft checked up to 64 tokens per call (same as the ANE decoder). The prompt is run in full each time.
-    func generate(_ emb: [Float16], E: UnsafePointer<Float16>, eos: Set<Int>, maxNew: Int, draft: [Int]) async throws -> [Int] {
+    /// Comparison only: `topK` is ignored and no stats are returned.
+    func generate(_ emb: [Float16], E: UnsafePointer<Float16>, eos: Set<Int>, maxNew: Int, draft: [Int], topK: Int) async throws -> (ids: [Int], stats: [TokenStat]) {
         let N = emb.count / D, vmax = T
         var nxt = forward(MLXArray(emb, [1, N, D]), start: 0, allRows: false)[0]
         var out: [Int] = [], drafting = true
@@ -90,6 +91,6 @@ final class MLXASRDecoder: ASRTextDecoder {
                 if i + 1 < batch.count, nxt != batch[i + 1] { drafting = false; break }
             }
         }
-        return out
+        return (out, [])
     }
 }

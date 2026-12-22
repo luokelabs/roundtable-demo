@@ -31,6 +31,17 @@ Measured results are in [docs/results.md](docs/results.md) (in Chinese).
 - Live text: the current utterance is recognized again about every 0.4 s. The previous result is used as a draft and verified in one pass (up to 64 tokens), so repeating the work is cheap. When the utterance ends, it is recognized once more in full for the final text.
 - The speaker model outputs a block every 2.56 s with a latency of 2.88 s, so the seat lights lag the text by about 3 s. Until it decides, the text is shown under "Working out who…".
 
+### Alternatives and confidence (for input methods)
+
+`transcribe(samples, alternatives: .init())` also returns, for each small piece of text, its probability and what else it could have been:
+
+```swift
+let r = try await asr.transcribe(samples, alternatives: .init())
+for s in r.segments ?? [] where s.uncertain { print(s.text, s.prob, s.alternatives) }
+```
+
+The recognized text does not change and no new model is needed. ANE only; the demo UI does not show it. An alternative may differ in length from the text it replaces, and what follows is not recognized again. Details and measurements are in [docs/asr-alternatives.md](docs/asr-alternatives.md) (in Chinese).
+
 ## Transcribe page
 
 The second tab. Record or play a sample: it transcribes as you listen and turns speech into clean written sentences (self-corrections, fillers and repeats are removed, numbers become digits).
@@ -53,12 +64,14 @@ On iPhone 17 Pro Max, 4 English samples, 6 runs each (2026-12-21):
 | Path | Contents |
 |---|---|
 | `App/RoundtableApp.swift` | App entry point (shared by Mac and iPhone) |
-| `Kit/Sources/RoundtableKit/` | Engine and UI: `Session.swift` (the feed-as-it-plays pipeline), `Engine.swift` (speakers), `Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift` (speech recognition), `RoundtableView.swift` (Roundtable UI), `TidyView.swift` / `Tidy.swift` (Transcribe page), `AneTree.swift` (tidy model on the ANE), `Qwen35Small.swift` / `MLXASR.swift` (GPU versions of tidying and transcription), `Placement.swift` (checks whether a model runs on ANE, GPU or CPU), `Memory.swift` |
+| `Kit/Sources/RoundtableKit/` | Engine and UI: `Session.swift` (the feed-as-it-plays pipeline), `Engine.swift` (speakers), `Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift` (speech recognition), `Alternatives.swift` (alternatives and confidence), `RoundtableView.swift` (Roundtable UI), `TidyView.swift` / `Tidy.swift` (Transcribe page), `AneTree.swift` (tidy model on the ANE), `Qwen35Small.swift` / `MLXASR.swift` (GPU versions of tidying and transcription), `Placement.swift` (checks whether a model runs on ANE, GPU or CPU), `Memory.swift` |
 | `Kit/Sources/rtbench/` | Command-line test: speakers and transcription |
 | `Kit/Sources/tidybench/` | Command-line test: tidying |
 | `docs/tidy-prompt.txt` | Prompt for the tidy model |
 | `tools/make_demo.py` | Generates multi-speaker recordings and reference answers with macOS speech synthesis |
 | `tools/score.py` | Scores DER, speaker count and language |
+| `tools/score_alternatives.py` | Measures how useful the alternatives are and helps pick the threshold |
+| `docs/asr-alternatives.md` | Alternatives and confidence: usage and measurements (in Chinese) |
 | `docs/results.md` | Measured results |
 
 ## Running it
