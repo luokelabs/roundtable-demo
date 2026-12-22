@@ -6,8 +6,8 @@
 |---|---|
 | 系统 | iOS 27 / iPadOS 27 / macOS 27 及以上（Core AI 从 27 开始才有） |
 | 芯片 | 带神经网络引擎（ANE）的 Apple 芯片：iPhone / iPad 用 A 系列或 M 系列，Mac 用 Apple 芯片（M 系列），不支持 Intel Mac |
-| 内存 | iPhone 播放中约 2.0 GB；重装后头两次启动最高到约 3.1 GB，单个应用默认上限约 3.3 GB，建议 8 GB 及以上内存的机型 |
-| 存储 | 模型约 2.4 GB，另需空间放 ANE 首次编译的缓存 |
+| 内存 | iPhone 播放中约 2.0 GB；重装后头两次启动最高到约 3.1 GB，单个应用默认上限约 3.3 GB，建议 8 GB 及以上内存的机型。以上是只有圆桌页时测的；加上整理模型后，转写整理页运行中约 2.4 GB、最高 2.6 GB（签名带 `increased-memory-limit` 权限，重装后头两次启动没单独测） |
+| 存储 | 模型约 3.3 GB（要做 GPU 对比再加约 1.5 GB），另需空间放 ANE 首次编译的缓存 |
 | 首次启动 | 第一次加载要编译模型，可能要等几分钟；之后启动几秒 |
 | 开发工具 | Xcode 27、[xcodegen](https://github.com/yonaskolb/XcodeGen)；iPhone 运行需要自己的开发者签名团队 |
 | 已验证的设备 | iPhone 17 Pro Max（iOS 27）、Mac M3 Pro 36 GB（macOS 27）。其他机型没测过 |
@@ -29,13 +29,32 @@
 - 边听边出字：每 0.4 秒左右对正在说的这段识别一次，上一次的结果当草稿一次验证（最多 64 个 token），所以反复识别很便宜；一段说完再整段识别一次定稿。
 - 说话人模型每 2.56 秒出一块，延迟 2.88 秒，所以座位灯比文字晚约 3 秒；在它判断出来之前，文字先显示“正在判断是谁…”。
 
+## 转写整理页（Transcribe）
+
+第二个标签页：录音或放示例，边听边转写，同时把口语整理成书面句子（去掉改口、口头禅和重复，数字写成阿拉伯数字）。
+
+- 转写用上面同一个 Qwen3-ASR-1.7B；整理用 Qwen3.5-0.8B（Core AI，4 位查表量化）。两个模型默认都跑在 ANE。
+- 约每 0.3 秒把听到的部分重新转写并整理一次。没说完的半句，整理结果偶尔会多出原话没有的词，说完后会自己改正。
+- 整理的提示词是 [docs/tidy-prompt.txt](docs/tidy-prompt.txt)，目前只有英文示例。
+
+iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
+
+| | 全在 ANE | 全在 GPU（MLX） |
+|---|---|---|
+| 整理结果正确 | 24/24 | 24/24 |
+| 每次转写 / 整理 平均 | 201 / 64 ms | 305 / 112 ms |
+| 播完到最终结果 平均 | 0.28 秒 | 0.55 秒 |
+| 整机功率 | 5.62 W | 8.39 W |
+
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
 | `App/RoundtableApp.swift` | 应用入口（Mac、iPhone 共用） |
-| `Kit/Sources/RoundtableKit/` | 引擎和界面：`Session.swift`（边播边喂的流水线）、`Engine.swift`（说话人）、`Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift`（语音识别）、`RoundtableView.swift`（界面）、`Placement.swift`（查模型跑在 ANE/GPU/CPU 哪里）、`Memory.swift` |
-| `Kit/Sources/rtbench/` | 命令行测试 |
+| `Kit/Sources/RoundtableKit/` | 引擎和界面：`Session.swift`（边播边喂的流水线）、`Engine.swift`（说话人）、`Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift`（语音识别）、`RoundtableView.swift`（圆桌界面）、`TidyView.swift` / `Tidy.swift`（转写整理页）、`AneTree.swift`（整理模型，ANE）、`Qwen35Small.swift` / `MLXASR.swift`（整理和转写的 GPU 版）、`Placement.swift`（查模型跑在 ANE/GPU/CPU 哪里）、`Memory.swift` |
+| `Kit/Sources/rtbench/` | 命令行测试：说话人和转写 |
+| `Kit/Sources/tidybench/` | 命令行测试：文字整理 |
+| `docs/tidy-prompt.txt` | 整理模型的提示词 |
 | `tools/make_demo.py` | 用 macOS 语音合成生成多人录音和标准答案 |
 | `tools/score.py` | 算 DER、说话人数和语言对错 |
 | `docs/results.md` | 实测结果 |
@@ -44,14 +63,33 @@
 
 需要 Xcode 27（iOS 27 / macOS 27，Core AI 要求）、[xcodegen](https://github.com/yonaskolb/XcodeGen)。
 
-1. **放模型**（不在仓库里，共约 2.4 GB）：
+1. **放模型**（不在仓库里，默认需要的共约 3.3 GB）：
    - `Models/mac/`：[FluidInference 的 Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference) 里的 `Nemotron3Diarizer_fast32.mlmodelc` 和 `learnable_sil_emb.bin`。
    - `Models/ios/`：同一处的 `Nemotron3Diarizer_s32_split_w8a8.mlmodelc`、`learnable_sil_emb.bin`、`pre_encode_proj_t.bin`。
    - `Models/asr/`：`e17m.mlmodelc`（编码器）、`cai_q4m/`（Core AI 解码器）、`embed.f16`、`vocab.json`。这是 ANE 评测时自己导出的，导出脚本和过程见研究记录（luoke-research-private）和 mini 上的 `~/lk-asr-ane/`。
-2. **放示例录音**：`App/Demo/roundtable.wav`（16 kHz 单声道）。我们用的是 NVIDIA 演示页（huggingface.co/spaces/nvidia/nemotron-diarization）的 “GTC Berlin · Five languages”。**该页面没写许可证，所以录音不进仓库，带着它的应用只在自己的设备上演示，不要对外分发。** 也可以用 `tools/make_demo.py` 自己生成。
-3. `xcodegen` 生成工程，打开 `Roundtable.xcodeproj`，选 `Roundtable-iOS` 或 `Roundtable-macOS` 运行。iPhone 要改成自己的签名团队。
+   - `Models/tidy/`：整理模型，按下面的结构放。`tokenizer.json` 是 Qwen3.5-0.8B 原版的；`ane/` 是自己导出的，没有公开下载，需要向维护者要。
 
-启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--placement` 打印模型实际跑在 ANE / GPU / CPU 的哪里，`--mem` 打印内存。
+     ```
+     Models/tidy/
+     ├── tokenizer.json
+     ├── prompt.txt                  # cp docs/tidy-prompt.txt Models/tidy/prompt.txt
+     └── ane/
+         ├── embed_tokens_fp16.npy   # 词嵌入表，485 MB
+         └── lut4_c3p/               # 368 MB
+             ├── manifest.json
+             ├── chunk_L00-07.aimodel、chunk_L08-15.aimodel、chunk_L16-23.aimodel
+             └── head.aimodel
+     ```
+   - 只有做 GPU 对比才需要：
+     - `Models/tidy/model.safetensors`（404 MB，配 `--tidy-gpu`）：mlx-community 的 Qwen3.5-0.8B 4 位版。
+     - `Models/asr/mlx_q4m/`（1.1 GB，配 `--asr-gpu`）：`decoder.safetensors` 和 `quant.json`，自己转换的，4 位、`down_proj` 8 位，也要向维护者要。
+
+     `Models/asr` 和 `Models/tidy` 会整个打包进应用，不做对比就别放这两份。
+2. **放示例录音**：`App/Demo/roundtable.wav`（16 kHz 单声道）。我们用的是 NVIDIA 演示页（huggingface.co/spaces/nvidia/nemotron-diarization）的 “GTC Berlin · Five languages”。**该页面没写许可证，所以录音不进仓库，带着它的应用只在自己的设备上演示，不要对外分发。** 也可以用 `tools/make_demo.py` 自己生成。
+   转写整理页的示例是 `App/Demo/tidy/1.wav` 到 `4.wav`，同样不进仓库。自己录四句英文放进去就行，按钮名依次是改口、口头禅、重复、数字；缺哪条就少哪个按钮，录音功能不受影响。
+3. `xcodegen` 生成工程，打开 `Roundtable.xcodeproj`，选 `Roundtable-iOS` 或 `Roundtable-macOS` 运行。iPhone 要改成自己的签名团队；我们测试时还加了 `com.apple.developer.kernel.increased-memory-limit` 权限，`project.yml` 里没有配，需要自己加。
+
+启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--placement` 打印模型实际跑在 ANE / GPU / CPU 的哪里，`--mem` 打印内存。转写整理页：`--tidy-all` 把示例放两轮，`--tidy-bench <轮数>` 不出声地按实时速度跑示例并记录耗时和功率，`--asr-gpu` / `--tidy-gpu` 把转写 / 整理换到 GPU。
 
 命令行测试：
 
@@ -61,8 +99,17 @@ Kit/.build/release/rtbench Models/mac fast32 all <音频> out.json Models/asr
 python3 tools/score.py <标准答案.json> out.json
 ```
 
+文字整理的测试要用 xcodebuild 编译（MLX 的 GPU 程序 `swift build` 编不出来）。输入是每个文件一句转写文字；去掉 `ANE=1` 就是 GPU 版：
+
+```bash
+cd Kit && xcodebuild -scheme tidybench -destination 'platform=macOS' -configuration Release -derivedDataPath ../build/dd-mac build && cd ..
+ANE=1 build/dd-mac/Build/Products/Release/tidybench Models/tidy <文字.txt>
+```
+
 ## 许可
 
 - Nemotron 3 Diarization：NVIDIA OpenMDW License v1.1；Core ML 转换和运行库来自 [FluidAudio](https://github.com/FluidInference/FluidAudio)（Apache 2.0，固定在提交 `21da845`）。
 - Qwen3-ASR-1.7B：Apache 2.0。
+- Qwen3.5-0.8B：以模型发布页的许可为准。
+- [MLX Swift](https://github.com/ml-explore/mlx-swift)：MIT。
 - 本仓库代码仅限内部使用。

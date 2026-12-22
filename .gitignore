@@ -1,4 +1,4 @@
-# 模型（约 2.4 GB）不进仓库，取得方法见 README
+# 模型（约 3.3 GB）不进仓库，取得方法见 README
 Models/
 # NVIDIA 演示录音和本地测试数据：页面没写许可证，只在本地用
 App/Demo/**/*.wav
