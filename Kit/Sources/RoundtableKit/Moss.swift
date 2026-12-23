@@ -12,6 +12,11 @@ import Synchronization
 enum Mark {
     static let digits = 15...24, dot = 13, close = 60, speaker = 42474      // "]", "[S"
     static func number(_ t: Int) -> Bool { digits.contains(t) || t == dot }
+    /// A time that moved by a hair (the last digit, or the first decimal by one): the draft's digit is as good, and taking it saves a call.
+    static func close(_ out: [Int], _ new: Int, _ old: Int) -> Bool {
+        guard digits.contains(new), digits.contains(old), let x = out.last, out.count > 1 else { return false }
+        return x == dot ? abs(new - old) == 1 : digits.contains(x) && out[out.count - 2] == dot
+    }
 }
 
 /// The previous answer, proposed for verification. After a mismatch it goes on behind the nearest place in the draft that has the words
@@ -19,7 +24,7 @@ enum Mark {
 /// (edit distance). The last digit of the times is changed the way it came out before. Only speed depends on all this.
 struct AlignedDraft {
     let g: [Int]
-    private var j = 0, n = 0, last: [Int: Int] = [:]
+    private var j = 0, n = 0
     init(_ g: [Int]) { self.g = g }
 
     mutating func propose(_ out: [Int], _ count: Int) -> [Int] {
@@ -27,15 +32,8 @@ struct AlignedDraft {
         guard !g.isEmpty, count > 0 else { return [] }
         let k = min(8, out.count)
         if j > g.count || j < k || !zip(g[(j - k)..<j], out.suffix(k)).allSatisfy({ $0 == $1 || (Mark.digits.contains($0) && Mark.digits.contains($1)) }), !jump(out) { align(out) }
-        learn(out)
         guard j < g.count else { return [] }
-        var p = Array(g[j..<min(g.count, j + count)])
-        let before = Array(out.suffix(2)), c = before + p
-        for i in p.indices.dropLast() where Mark.digits.contains(p[i]) && !Mark.number(p[i + 1]) {
-            let q = i + before.count
-            if q >= 2, Mark.digits.contains(c[q - 1]), c[q - 2] == Mark.dot { p[i] = last[p[i]] ?? p[i] }
-        }
-        return p
+        return Array(g[j..<min(g.count, j + count)])
     }
 
     /// Behind the words just written, the nearest place first and rather forward.
@@ -64,14 +62,6 @@ struct AlignedDraft {
         let m = d.min()!
         j = d.indices.filter { d[$0] == m }.map { lo + $0 }.min { abs($0 - j) < abs($1 - j) }!
     }
-
-    /// A time was just written and the draft is in step with it: remember what its last digit became.
-    private mutating func learn(_ out: [Int]) {
-        for b in 1...3 where j - b >= 1 && j <= g.count && out.count - b >= 1 {
-            let a = out[out.count - b], x = out[out.count - b - 1], y = g[j - b - 1]
-            if a == Mark.close || a == 1457, g[j - b] == a, Mark.digits.contains(x), Mark.digits.contains(y) { last[y] = x; return }
-        }
-    }
 }
 
 public struct MossUpdate: Sendable {
@@ -83,7 +73,7 @@ public struct MossUpdate: Sendable {
 }
 
 public actor MossTranscriber {
-    private static let chunk = 480_000, dim = 1024, audioID = 151671, verify = 64, budget = 40, near = 0.3
+    private static let chunk = 480_000, dim = 1024, audioID = 151671, verify = 64, budget = 60, near = 0.3, fresh = 6.0, most = 80
     private let head = [151644, 8948, 198, 2610, 525, 264, 10950, 17847, 13, 151645, 198, 151644, 872, 198, 151669]
     // The model's own instruction (transcribe; start time, speaker number, text, end time), in Chinese as it was trained.
     private let tail = [151670, 198, 14880, 44063, 111268, 46670, 61443, 17714, 108704, 3837, 73157, 104383, 58362, 23031, 71618, 26606, 20450, 111420, 33108, 104283, 17340, 72640, 9909, 58, 50, 15, 16, 60, 5373, 58, 50, 15, 17, 60, 5373, 58, 50, 15, 18, 60, 1940, 7552, 111749, 3837, 110644, 17714, 110019, 105761, 43815, 90395, 18493, 37474, 100072, 111066, 80565, 20450, 111420, 3837, 23031, 104542, 117932, 75882, 37474, 105761, 101121, 1773, 151645, 198, 151644, 77091, 198]
@@ -99,7 +89,7 @@ public actor MossTranscriber {
 
     private var audio: [Float] = [], base = 0            // audio from sample `base` of the stream: the current window
     private var chunkRows: [Rows] = [], stable = 0  // encoder rows of finished 30 s chunks, prompt rows whose KV stays valid
-    private var draft: [Int] = [], lastTokens = 0
+    private var draft: [Int] = [], lastTokens = 0, given = 0, kept = 0      // the draft's first tokens that stay: taken over from the window before (`handOver`), or after a change of mind (`update`)
     private var second: Second?          // the full window being written once more, see `rewrite`
     private var frozen: [MossSegment] = [], people: People
     private var prints: [String: [Float]] = [:]
@@ -127,7 +117,7 @@ public actor MossTranscriber {
     private func waitTurn() async { while busy { try? await Task.sleep(for: .milliseconds(10)) } }
 
     public func reset() async { await waitTurn(); audio = []; base = 0; restartWindow(); frozen = []; people = People(limit: people.limit); prints = [:]; last = []; carried = []; reheard = [] }
-    private func restartWindow() { chunkRows = []; stable = 0; draft = []; lastTokens = 0; second = nil }
+    private func restartWindow() { chunkRows = []; stable = 0; draft = []; lastTokens = 0; given = 0; kept = 0; second = nil }
 
     /// Adds audio and transcribes the window again. `final`: the stream has ended, decide everything.
     public func update(_ samples: [Float], final: Bool = false) async throws -> MossUpdate {
@@ -139,18 +129,35 @@ public actor MossTranscriber {
         if audio.count >= 8000 {
             // Fast speech can fill the decoder's memory before the window is that long.
             let cap = ane?.cap ?? gpu!.decoder.cap, crowded = lastTokens > cap - 600
-            let heard = try hear(), r = try await write(heard, last: draft, keep: final ? 0 : settled(), reuse: stable)
-            stable = heard.stable; encMs = heard.ms; calls = r.calls; draft = stuck(r.ids).map { unstick(r.ids, at: $0, last: draft) } ?? r.ids
+            // The fuller the decoder's memory while the window is still being written again, the more of that per update; at the very end the newest words wait.
+            let heard = try hear(), full = !final && second != nil && lastTokens > cap - 100, budget = lastTokens > cap - 450 ? Self.budget * 3 / 2 : Self.budget
+            encMs = heard.ms
+            if !full {
+                let keep = final ? given : max(given, kept, settled())
+                let n = draft.count
+                var changed = false
+                var r = try await write(heard, last: draft, keep: keep, reuse: stable) { out, calls in
+                    changed = !final && calls == Self.most && out.count < n - 40; return changed
+                }
+                calls = r.calls
+                // MOSS now and then changes its mind about many lines at once, often for the worse. That long a wait is not worth it: the old
+                // lines stay until the window is written again, only the newest words are added.
+                if changed, !r.ended {
+                    kept = max(keep, times(draft).prefix { $0.t <= secs - Self.fresh }.last { !$0.start }?.range.upperBound ?? 0)
+                    r = try await write(heard, last: draft, keep: kept, reuse: heard.ids.count); calls += r.calls
+                }
+                stable = heard.stable; draft = stuck(r.ids).map { unstick(r.ids, at: $0, last: draft) } ?? r.ids
+            }
             tokens = heard.ids.count + draft.count; lastTokens = tokens
             var segs = parse(draft)
-            if !final, second == nil, crowded || secs > maxWindow { second = Second(heard: heard, last: draft, secs: secs, crowded: crowded) }
-            if !final, second != nil { calls += try await rewrite(all: tokens > cap - 200) }
+            if !final, second == nil, crowded || secs > maxWindow { second = Second(heard: heard, last: draft, secs: secs, crowded: crowded, ids: Array(draft[..<min(given, draft.count)])) }
+            if !final, second != nil { calls += try await rewrite(budget - calls) }
             try await fixScript(&segs, final: final)
             if !final, let w = second, w.done {
                 second = nil
                 var whole = parse(w.ids)
                 try await fixScript(&whole, final: false)
-                if let cut = cutPoint(whole, and: segs, now: Double(base) / 16000 + w.secs, force: w.crowded) {
+                if let cut = cutPoint(whole, and: segs, now: Double(base) / 16000 + w.secs, force: w.crowded || full) {
                     var done = whole.filter { $0.end <= cut + 0.001 }
                     let known = people.sums.count
                     people.assign(&done, settle: true, carried: carried) { self.print(of: $0) }
@@ -161,7 +168,7 @@ public actor MossTranscriber {
                     label(&segs, settle: false); last = segs          // still from the old window's audio
                     let drop = Int(cut * 16000) - base, written = draft
                     audio.removeFirst(max(0, min(drop, audio.count))); base += drop
-                    restartWindow(); prints = [:]; draft = rebase(written, by: Double(drop) / 16000)
+                    restartWindow(); prints = [:]; handOver(w.ids, written, by: Double(drop) / 16000, upTo: w.secs - Double(drop) / 16000 - Self.fresh)
                 } else { label(&segs, settle: false); last = segs }
             } else { label(&segs, settle: final); last = segs }
         }
@@ -191,9 +198,9 @@ public actor MossTranscriber {
     private func hearAlone(_ from: Double, _ to: Double, instead old: String) async throws -> String? {
         let lo = max(0, Int((from - 0.1) * 16000) - base), hi = min(audio.count, Int((to + 0.1) * 16000) - base)
         guard hi - lo >= 16000 else { return nil }
-        let kept = (audio, chunkRows, draft, second)
+        let saved = (audio, chunkRows, draft, second, given, kept)
         audio = Array(audio[lo..<hi]); restartWindow()
-        defer { (audio, chunkRows, draft, second) = kept; stable = 0 }      // the decoder's memory was overwritten: the next update refills it
+        defer { (audio, chunkRows, draft, second, given, kept) = saved; stable = 0 }      // the decoder's memory was overwritten: the next update refills it
         let x = try hear(), r = try await write(x, last: [], keep: 0, reuse: 0).ids, heard = stuck(r).map { unstick(r, at: $0, last: []) } ?? r
         let new = parse(heard).map(\.text).filter { otherScript($0) * 2 > $0.filter(\.isLetter).count }.joined(separator: " ")
         return otherScript(new) * 5 >= old.filter(\.isLetter).count ? new : nil      // a character stands for up to about 4 letters
@@ -234,6 +241,16 @@ public actor MossTranscriber {
             i = e
         }
         return r
+    }
+
+    /// What stays in the window after a cut was written with everything before it in view. Written again without that, MOSS may name people
+    /// anew or go on in another language, so lines that ended before `limit` are taken over for good (`given`); the newest answer follows as draft.
+    private func handOver(_ whole: [Int], _ live: [Int], by shift: Double, upTo limit: Double) {
+        let old = rebase(whole, by: shift), new = rebase(live, by: shift), T = times(old).prefix { $0.t <= limit }
+        guard let e = T.last(where: { !$0.start }), let s = T.last(where: { $0.start && $0.range.lowerBound < e.range.lowerBound }),
+              let next = times(new).first(where: { $0.start && $0.t > s.t + Self.near }) else { draft = new; return }
+        given = e.range.upperBound
+        draft = old[..<given] + [1457] + new[next.range.lowerBound...]      // "]["
     }
 
     /// The part of an answer after the cut as a draft for the new window: times start from zero and speakers count from S01 again.
@@ -359,7 +376,7 @@ public actor MossTranscriber {
             let guess = d.propose(out, Self.verify - 1), am = decoder.forward(embed([next] + guess), start: ids.count + out.count - 1, allRows: !guess.isEmpty)
             calls += 1; next = am[0]
             var i = 0
-            while i < guess.count, next == guess[i], !eos.contains(next) { out.append(next); i += 1; next = am[i] }
+            while i < guess.count, next == guess[i] || Mark.close(out, next, guess[i]), !eos.contains(next) { out.append(guess[i]); i += 1; next = am[i] }
             if halt(out, calls) { return (out, calls, eos.contains(next)) }
         }
         return (out, calls, true)
@@ -369,9 +386,9 @@ public actor MossTranscriber {
 
     /// Settled text was written with little behind it; before it is frozen MOSS writes the full window once more from its start, which
     /// corrects a lot (mixed languages above all). In one go that can take hundreds of calls (14 s on an iPhone), so the window is kept as it
-    /// is at that moment and every update does about `budget` calls of it, after the newest words are written. Same audio, so the text is
-    /// the same as in one go. `all`: finish now, the decoder's memory is nearly full.
-    private func rewrite(all: Bool) async throws -> Int {
+    /// is at that moment and every update does some of it after the newest words are written, up to about `budget` calls for both. Same audio, so
+    /// the text is the same as in one go.
+    private func rewrite(_ budget: Int) async throws -> Int {
         guard var w = second else { return 0 }
         // The draft: what is written so far, up to its last line that also starts in the old answer, then the old answer from there.
         var draft = w.last
@@ -382,8 +399,9 @@ public actor MossTranscriber {
             draft = Array(head); break
         }
         // Go on behind what is written: those tokens first, the draft behind them.
-        let have = w.ids.count, r = try await write(w.heard, last: draft, start: w.ids, reuse: min(stable, w.heard.stable)) { out, calls in !all && calls >= Self.budget && out.count > have }
-        stable = min(stable, w.heard.stable)
+        let have = w.ids.count, reuse = min(stable, w.heard.stable), most = max(12, budget - (w.heard.ids.count + have - reuse) / 64)
+        let r = try await write(w.heard, last: draft, start: w.ids, reuse: reuse) { out, calls in calls >= most && out.count > have }
+        stable = reuse
         if let i = stuck(r.ids) { w.ids = unstick(r.ids, at: i, last: w.last); w.done = true } else { w.ids = r.ids; w.done = r.ended }
         second = w
         return r.calls

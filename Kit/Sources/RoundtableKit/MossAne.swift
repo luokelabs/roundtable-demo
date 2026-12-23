@@ -199,7 +199,7 @@ private final class AneMossDecoder {
             try await step(C, T, rows, start: at, n: 1 + guess.count, logits: true); calls += 1
             let l = C.entries[T]!.logits!
             var i = 0; next = best(l, 0)
-            while i < guess.count, next == guess[i], !eos.contains(next) { out.append(next); i += 1; next = best(l, i) }
+            while i < guess.count, next == guess[i] || Mark.close(out, next, guess[i]), !eos.contains(next) { out.append(guess[i]); i += 1; next = best(l, i) }
             verified += 1
             if stop(out, verified) { return (out, calls, eos.contains(next)) }
         }
