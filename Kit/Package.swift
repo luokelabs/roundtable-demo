@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "RoundtableKit", targets: ["RoundtableKit"]),
         .executable(name: "rtbench", targets: ["rtbench"]),
         .executable(name: "tidybench", targets: ["tidybench"]),
+        .executable(name: "mossbench", targets: ["mossbench"]),
     ],
     dependencies: [
         // Only the diarizer is needed: the traits leave out TTS and the NeMo text engine.
@@ -19,6 +20,7 @@ let package = Package(
     targets: [
         .target(name: "RoundtableKit", dependencies: ["FluidAudio", .product(name: "MLX", package: "mlx-swift"), .product(name: "MLXNN", package: "mlx-swift")], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "tidybench", dependencies: ["RoundtableKit"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "mossbench", dependencies: ["RoundtableKit"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "rtbench", dependencies: ["RoundtableKit"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
 )

@@ -16,10 +16,11 @@ final class MLXASRDecoder: ASRTextDecoder {
     }
     struct Layer { let q, k, v, o, gate, up, down: QL; let qn, kn, inN, postN: MLXArray }
     let layers: [Layer]; let norm: MLXArray; let head: QL
-    let NL = 28, NH = 16, NKVh = 8, cap = 576
+    let NL = 28, NH = 16, NKVh = 8, cap: Int
     var kc: [MLXArray] = [], vc: [MLXArray] = []
 
-    init(url: URL) throws {
+    init(url: URL, cap: Int = 576) throws {
+        self.cap = cap
         let w = try loadArrays(url: url)
         let q = try JSONSerialization.jsonObject(with: Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent("quant.json"))) as! [String: Any]
         let bits = q["bits"] as! [String: Int]

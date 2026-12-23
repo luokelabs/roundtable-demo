@@ -4,16 +4,27 @@ import AVFoundation
 import Combine
 import CoreML
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 public final class RoundtableSession: ObservableObject {
+    /// Two ways to get from audio to who said what: diarizer + speech recognition, or MOSS (one model for both) + voices.
+    public enum Pipeline: String, CaseIterable { case classic = "Nemotron + Qwen3-ASR", moss = "MOSS + voiceprint" }
     public enum Source: Equatable { case none, file(String), microphone, meeting }
 
     @Published public private(set) var status = "Loading models…"
     @Published public private(set) var asrStatus = "Speech recognition: loading…"
     @Published public private(set) var ready = false
     @Published public private(set) var asrReady = false
-    @Published public private(set) var running = false
+    @Published public private(set) var running = false {
+        didSet {
+            #if os(iOS)
+            if pipeline == .moss { UIApplication.shared.isIdleTimerDisabled = running }       // a locked screen would end it
+            #endif
+        }
+    }
     @Published public private(set) var source: Source = .none
     @Published public var names: [String] = (1...speakerSlots).map { "Speaker \($0)" }
     /// [frames * 8], 10 ms per frame.
@@ -27,7 +38,15 @@ public final class RoundtableSession: ObservableObject {
     /// Words already recognised whose speaker is not known yet.
     @Published public private(set) var pending: Transcript?
 
-    private var engine: DiarizerEngine?, asr: Transcriber?
+    @Published public private(set) var pipeline = Pipeline.classic
+    @Published public private(set) var mossStatus = ""
+    @Published public private(set) var mossReady = false
+    @Published public private(set) var mossOnANE = false
+    /// Listening goes on while another app is in front.
+    public var runsInBackground: Bool { pipeline == .classic || mossOnANE }
+
+    private var engine: DiarizerEngine?, asr: Transcriber?, moss: MossTranscriber?
+    private var mossInbox: [Float] = [], mossEnded = false, mossLoading = false
     private var work: Task<Void, Never>?, asrWork: Task<Void, Never>?
     private var ticker: AnyCancellable?
     private var player: AVAudioPlayer?
@@ -45,7 +64,9 @@ public final class RoundtableSession: ObservableObject {
 
     public init() {}
 
-    public var latency: Double { engine?.latencySeconds ?? 0 }
+    public var latency: Double { pipeline == .moss ? 0 : engine?.latencySeconds ?? 0 }
+    public var canStart: Bool { pipeline == .moss ? mossReady : ready && asrReady }
+    public var statusLine: String { pipeline == .moss ? mossStatus : status + "　" + asrStatus }
     public var frontier: Double { Double(activity.count / speakerSlots) / 100 }
     public var lit: Double { running ? max(0, min(frontier, playhead - latency - 0.15)) : frontier }
     public var heard: [Int] { (0..<speakerSlots).filter { talkTime[$0] >= 0.2 } }
@@ -82,18 +103,45 @@ public final class RoundtableSession: ObservableObject {
         } catch { asrStatus = "Failed to load speech recognition: \(error)" }
     }
 
+    /// Switches between the two pipelines while nothing is running. MOSS (about 1.5 GB) is loaded the first time it is chosen.
+    public func use(_ p: Pipeline, mossDirectory: URL?) async {
+        guard !running, p != pipeline else { return }
+        pipeline = p
+        clear()
+        guard p == .moss, moss == nil, !mossLoading else { return }
+        guard let dir = mossDirectory else { mossStatus = "MOSS model not found"; return }
+        mossLoading = true; mossStatus = "MOSS: loading… (the very first time takes about a minute)"
+        defer { mossLoading = false }
+        do {
+            let t = Date()
+            // Testing: --window <seconds> of audio MOSS hears again with every update.
+            let args = CommandLine.arguments, window = args.firstIndex(of: "--window").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }
+            let ane = FileManager.default.fileExists(atPath: dir.appendingPathComponent("cai_i8_shared").path)
+            let m = try await Task.detached { try await MossTranscriber(directory: dir, ane: ane, maxWindow: window) }.value
+            _ = try await m.update([Float](repeating: 0, count: 32000))
+            moss = m; mossReady = true; mossOnANE = ane
+            mossStatus = String(format: "MOSS ready on the \(ane ? "Neural Engine" : "GPU") (loaded in %.0f s)", Date().timeIntervalSince(t))
+        } catch { mossStatus = "Failed to load MOSS: \(error)" }
+    }
+
     // MARK: live input
+
+    private func clear() {
+        source = .none; activity = []; playhead = 0; countedFrames = 0; partialEnd = 0; log = []
+        talkTime = [Double](repeating: 0, count: speakerSlots)
+        utterances = []; queue = []; heardAudio = []; offset = 0; cutter = UtteranceCutter(); pending = nil
+        mossInbox = []; mossEnded = false
+    }
 
     private func begin(_ s: Source) -> Int {
         stop()
-        source = s; activity = []; playhead = 0; countedFrames = 0; partialEnd = 0; log = []
-        talkTime = [Double](repeating: 0, count: speakerSlots)
-        utterances = []; queue = []; heardAudio = []; offset = 0; cutter = UtteranceCutter(); pending = nil
+        clear(); source = s
         running = true
         return runID
     }
 
     public func stop() {
+        if running, pipeline == .moss { mossStatus = "Stopped" }
         runID += 1
         work?.cancel(); work = nil
         asrWork = nil
@@ -106,10 +154,19 @@ public final class RoundtableSession: ObservableObject {
         running = false
     }
 
-    private func fail(_ e: Error) { print("FAIL \(e)"); fflush(stdout); stop(); status = "Error: \(e.localizedDescription)" }
+    /// iOS gives apps in the background no GPU (MLX would abort), so MOSS on the GPU stops there. The Neural Engine goes on.
+    public func inBackground(_ yes: Bool) {
+        guard !runsInBackground else { return }
+        moss?.paused.withLock { $0 = yes }
+        if yes, running { stop(); say("Stopped: MOSS needs the app to stay open") }
+    }
+
+    private func fail(_ e: Error) { print("FAIL \(e)"); fflush(stdout); stop(); say("Error: \(e.localizedDescription)") }
+    private func say(_ s: String) { if pipeline == .moss { mossStatus = s } else { status = s } }
 
     /// Runs the diarizer over audio pieces in the order they were heard. The last piece is marked final.
     private func consume(_ stream: AsyncStream<(samples: [Float], final: Bool)>, run: Int) {
+        if pipeline == .moss { consumeMoss(stream, run: run); return }
         guard let engine else { return }
         work = Task {
             do {
@@ -132,8 +189,9 @@ public final class RoundtableSession: ObservableObject {
         }
     }
 
-    public func play(_ url: URL) {
-        guard ready else { return }
+    /// `muted` is for tests started from the command line; the buttons always play aloud.
+    public func play(_ url: URL, muted: Bool = false) {
+        guard pipeline == .moss ? mossReady : ready else { return }
         let run = begin(.file(url.lastPathComponent))
         Task {
             do {
@@ -147,9 +205,15 @@ public final class RoundtableSession: ObservableObject {
                 let p = try AVAudioPlayer(contentsOf: url)
                 let (stream, push) = AsyncStream<(samples: [Float], final: Bool)>.makeStream()
                 consume(stream, run: run)
+                if muted { p.volume = 0 }
+                #if os(iOS)
+                let route = AVAudioSession.sharedInstance()
+                print("PLAY muted=\(muted) volume=\(route.outputVolume) to \(route.currentRoute.outputs.map(\.portName))"); fflush(stdout)
+                #endif
                 guard p.play() else { throw RoundtableError("Cannot play the audio") }
                 player = p
-                status = String(format: "Recognizing while playing; seat lights lag by about %.1f s", latency)
+                say(pipeline == .moss ? "MOSS is listening while it plays; text and seats follow by 1 to 3 s"
+                    : String(format: "Recognizing while playing; seat lights lag by about %.1f s", latency))
                 var fed = 0
                 tick { [weak self] in
                     guard let self, let p = self.player else { return }
@@ -170,10 +234,10 @@ public final class RoundtableSession: ObservableObject {
     /// in the background (UIBackgroundModes audio), so a meeting app on speaker can be in front while we listen.
     public func listen(meeting: Bool = false) async {
         print("MIC listen meeting=\(meeting) ready=\(ready)"); fflush(stdout)
-        guard ready else { return }
+        guard pipeline == .moss ? mossReady : ready else { return }
         let granted = await AVCaptureDevice.requestAccess(for: .audio)
         print("MIC permission \(granted)"); fflush(stdout)
-        guard granted else { status = "No microphone permission"; return }
+        guard granted else { say("No microphone permission"); return }
         let run = begin(meeting ? .meeting : .microphone)
         do {
             #if os(iOS)
@@ -191,14 +255,28 @@ public final class RoundtableSession: ObservableObject {
             let rs = try Resampler(from: format)
             let (stream, push) = AsyncStream<(samples: [Float], final: Bool)>.makeStream()
             let level = MicLevel(enabled: meeting)
+            // Testing: --record <file.wav> keeps what the microphone heard (16 kHz). Off unless asked for.
+            let args = CommandLine.arguments
+            let keep = try args.firstIndex(of: "--record").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }.map {
+                try AVAudioFile(forWriting: URL(fileURLWithPath: $0), settings: modelFormat.settings)
+            }
+            if keep != nil { print("MIC recording to a file"); fflush(stdout) }
             recorder.inputNode.installTap(onBus: 0, bufferSize: 4800, format: format) { buffer, _ in
-                if let s = try? rs.convert(buffer), !s.isEmpty { level.add(s); push.yield((s, false)) }
+                if let s = try? rs.convert(buffer), !s.isEmpty {
+                    level.add(s); push.yield((s, false))
+                    if let keep, let b = AVAudioPCMBuffer(pcmFormat: modelFormat, frameCapacity: AVAudioFrameCount(s.count)) {
+                        b.frameLength = b.frameCapacity
+                        s.withUnsafeBufferPointer { b.floatChannelData![0].update(from: $0.baseAddress!, count: s.count) }
+                        try? keep.write(from: b)
+                    }
+                }
             }
             try recorder.start()
             print("MIC recorder started, \(format.sampleRate) Hz"); fflush(stdout)
             mic = recorder
-            status = meeting ? String(format: "Meeting mode: keeps listening in the background. Seat lights lag by about %.1f s", latency)
-                             : String(format: "Listening; seat lights lag by about %.1f s", latency)
+            if pipeline == .moss { say("MOSS is listening; text and seats follow by 1 to 3 s") }
+            else { status = meeting ? String(format: "Meeting mode: keeps listening in the background. Seat lights lag by about %.1f s", latency)
+                             : String(format: "Listening; seat lights lag by about %.1f s", latency) }
             #if os(iOS)
             if meeting {
                 // A call can take the audio session away; take it back and restart the recorder when allowed.
@@ -230,6 +308,70 @@ public final class RoundtableSession: ObservableObject {
             let now = Date(), real = Double(self.offset + self.heardAudio.count) / 16000
             self.playhead = min(real + 0.1, max(real - 0.3, self.playhead + now.timeIntervalSince(last))); last = now
         }
+    }
+
+    // MARK: MOSS
+
+    private func consumeMoss(_ stream: AsyncStream<(samples: [Float], final: Bool)>, run: Int) {
+        guard let moss else { return }
+        work = Task {
+            await moss.reset()
+            for await piece in stream {
+                if runID != run { return }
+                offset += piece.samples.count                       // liveClock's count of audio heard
+                mossInbox += piece.samples; mossEnded = piece.final
+                pumpMoss()
+            }
+        }
+    }
+
+    /// One update at a time, each with all audio that arrived meanwhile (at least a second).
+    private func pumpMoss() {
+        guard asrWork == nil, let moss, mossInbox.count >= 16000 || mossEnded else { return }
+        let run = runID, samples = mossInbox, final = mossEnded, upTo = Double(offset) / 16000
+        mossInbox = []; mossEnded = false
+        asrWork = Task {
+            do {
+                let u = try await moss.update(samples, final: final)
+                guard runID == run else { return }
+                asrWork = nil
+                show(u, upTo: upTo, final: final)
+                if final { running = false; mossStatus = "Playback finished"; for s in u.segments { note(String(format: "SEG %.2f %.2f %d ", s.start, s.end, s.person ?? -1) + s.text) } } else { pumpMoss() }
+            } catch { if runID == run { fail(error) } }
+        }
+    }
+
+    /// Every update may correct earlier ones, so the page is rebuilt from the whole list.
+    private func show(_ u: MossUpdate, upTo: Double, final: Bool) {
+        var lines: [Utterance] = [], unknown: [String] = []
+        let frames = Int(upTo * 100)
+        var act = [Float](repeating: 0, count: frames * speakerSlots)
+        let newest = u.segments.map(\.end).max() ?? 0
+        for s in u.segments {
+            guard let p = s.person else { unknown.append(s.text); continue }
+            // A voice that was still going at the end of the audio keeps its seat lit.
+            let end = !final && s.end == newest && upTo - s.end < 0.8 ? upTo : s.end
+            for f in max(0, Int(s.start * 100))..<max(0, Int(s.start * 100), min(frames, Int(end * 100))) { act[f * speakerSlots + p] = 1 }
+            if let l = lines.last, l.speaker == p, s.start - l.end < 2, s.end - l.start < 20 {
+                let old = l.transcript!.text, space = old.last?.isASCII == true || s.text.first?.isASCII == true ? " " : ""
+                lines[lines.count - 1].end = max(l.end, s.end)
+                lines[lines.count - 1].transcript = Transcript(language: "", text: old + space + s.text, ms: u.ms)
+            } else {
+                lines.append(Utterance(id: lines.count, speaker: p, start: s.start, end: s.end, transcript: Transcript(language: "", text: s.text, ms: u.ms)))
+            }
+        }
+        for i in lines.indices {
+            let t = lines[i].transcript!.text
+            lines[i].closed = final || upTo - lines[i].end > 2
+            // An unusual language may be Japanese or Korean in Latin letters, which is put right once the turn is over.
+            lines[i].transcript = Transcript(language: !lines[i].closed && readsOdd(t) ? "" : writtenLanguage(t), text: t, ms: u.ms)
+        }
+        activity = act; utterances = lines
+        let words = unknown.joined(separator: " ")
+        pending = unknown.isEmpty ? nil : Transcript(language: readsOdd(words) ? "" : writtenLanguage(words), text: words, ms: u.ms)
+        talkTime = (0..<speakerSlots).map { s in Double((0..<frames).reduce(0) { $0 + (act[$1 * speakerSlots + s] > 0.5 ? 1 : 0) }) / 100 }
+        note(String(format: "moss %.0f ms (encoder %.0f, %d calls, %d tokens), audio %.1f s, behind %.1f s, window %.0f s, people %d", u.ms, u.encoderMs, u.calls, u.tokens, upTo, playhead - upTo, u.window, Set(u.segments.compactMap(\.person)).count)
+             + (lines.last.map { " | #\($0.speaker + 1) [\($0.transcript!.language)] \($0.transcript!.text.suffix(60))" } ?? ""))
     }
 
     // MARK: results
@@ -338,6 +480,7 @@ public final class RoundtableSession: ObservableObject {
     }
 
     private func count() {
+        if pipeline == .moss { return }        // show() counts
         let end = min(Int(lit * 100), activity.count / speakerSlots)
         guard end > countedFrames else { return }
         var t = talkTime

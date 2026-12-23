@@ -97,7 +97,14 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
    转写整理页的示例是 `App/Demo/tidy/1.wav` 到 `4.wav`，同样不进仓库。自己录四句英文放进去就行，按钮名依次是改口、口头禅、重复、数字；缺哪条就少哪个按钮，录音功能不受影响。
 3. `xcodegen` 生成工程，打开 `Roundtable.xcodeproj`，选 `Roundtable-iOS` 或 `Roundtable-macOS` 运行。iPhone 要改成自己的签名团队；我们测试时还加了 `com.apple.developer.kernel.increased-memory-limit` 权限，`project.yml` 里没有配，需要自己加。
 
-启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--placement` 打印模型实际跑在 ANE / GPU / CPU 的哪里，`--mem` 打印内存。转写整理页：`--tidy-all` 把示例放两轮，`--tidy-bench <轮数>` 不出声地按实时速度跑示例并记录耗时和功率，`--asr-gpu` / `--tidy-gpu` 把转写 / 整理换到 GPU。
+圆桌页还有第二条流水线 **MOSS + 声纹**：MOSS-Transcribe-Diarize（0.9B，8 位）一个模型直接写出谁说了什么，再用一个小声纹模型（WeSpeaker，CPU）把说过话的人认回原来的座位。模型文件在 [luokelabs/MOSS-Transcribe-Diarize-CoreAI-ANE](https://huggingface.co/luokelabs/MOSS-Transcribe-Diarize-CoreAI-ANE)：
+
+- Mac：`gpu/` 里的文件放进 `Models/moss/`（1.3 GB），圆桌页就多一个切换按钮，MOSS 跑在 GPU。没有这个文件夹就不显示。
+- iPhone：`ane/` 里的文件放进 `Models/moss-ane/`（1.4 GB），运行 `Roundtable-MOSS-iOS`。这是单独的应用，只有 MOSS，跑在 ANE。
+- 文字约每秒重写一次，最近几行还会变；最多分清 8 个人；切窗口前后（约每分钟一次）更新会慢到 3–5 秒。转换方法、实测和已知问题见 [moss-transcribe-diarize-ane](https://github.com/luokelabs/moss-transcribe-diarize-ane)。
+- 启动参数：`--moss` 一打开就用它，再加 `--only` 就不加载其他模型。`mossbench` 用来跑单个文件。
+
+启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--placement` 打印模型实际跑在 ANE / GPU / CPU 的哪里，`--mem` 打印内存，`--mute` 不出声，`--record <文件.wav>` 保存麦克风听到的声音。转写整理页：`--tidy-all` 把示例放两轮，`--tidy-bench <轮数>` 不出声地按实时速度跑示例并记录耗时和功率，`--asr-gpu` / `--tidy-gpu` 把转写 / 整理换到 GPU。
 
 命令行测试：
 
