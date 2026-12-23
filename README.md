@@ -74,8 +74,8 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 1. **放模型**（不在仓库里，默认需要的共约 3.3 GB）：
    - `Models/mac/`：[FluidInference 的 Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference) 里的 `Nemotron3Diarizer_fast32.mlmodelc` 和 `learnable_sil_emb.bin`。
    - `Models/ios/`：同一处的 `Nemotron3Diarizer_s32_split_w8a8.mlmodelc`、`learnable_sil_emb.bin`、`pre_encode_proj_t.bin`。
-   - `Models/asr/`：`e17m.mlmodelc`（编码器）、`cai_q4m/`（Core AI 解码器）、`embed.f16`、`vocab.json`。这是 ANE 评测时自己导出的，导出脚本和过程见研究记录（luoke-research-private）和 mini 上的 `~/lk-asr-ane/`。
-   - `Models/tidy/`：整理模型，按下面的结构放。`tokenizer.json` 是 Qwen3.5-0.8B 原版的；`ane/` 是自己导出的，没有公开下载，需要向维护者要。
+   - `Models/asr/`：`e17m.mlmodelc`（编码器）、`cai_q4m/`（Core AI 解码器）、`embed.f16`、`vocab.json`。可直接从 [luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE) 下载，导出脚本见 [luokelabs/qwen3-asr-ane](https://github.com/luokelabs/qwen3-asr-ane)。
+   - `Models/tidy/`：整理模型，按下面的结构放。`ane/`（含 `embed_tokens_fp16.npy` 与 `lut4_c3p/`）和 `tokenizer.json` 可直接从 [luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE) 下载，导出脚本见 [luokelabs/qwen3.5-0.8b-ane](https://github.com/luokelabs/qwen3.5-0.8b-ane)。
 
      ```
      Models/tidy/
@@ -125,6 +125,6 @@ ANE=1 build/dd-mac/Build/Products/Release/tidybench Models/tidy <文字.txt>
 
 - Nemotron 3 Diarization：NVIDIA OpenMDW License v1.1；Core ML 转换和运行库来自 [FluidAudio](https://github.com/FluidInference/FluidAudio)（Apache 2.0，固定在提交 `21da845`）。
 - Qwen3-ASR-1.7B：Apache 2.0。
-- Qwen3.5-0.8B：以模型发布页的许可为准。
+- Qwen3.5-0.8B：Apache 2.0。
 - [MLX Swift](https://github.com/ml-explore/mlx-swift)：MIT。
-- 本仓库代码仅限内部使用。
+- 本仓库代码：[Apache 2.0](LICENSE)（研究演示发布，不保证支持和更新）。

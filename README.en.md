@@ -81,8 +81,8 @@ You need Xcode 27 (iOS 27 / macOS 27, required by Core AI) and [xcodegen](https:
 1. **Add the models** (not in the repository; about 3.3 GB for the default setup):
    - `Models/mac/`: `Nemotron3Diarizer_fast32.mlmodelc` and `learnable_sil_emb.bin` from [FluidInference's Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference).
    - `Models/ios/`: `Nemotron3Diarizer_s32_split_w8a8.mlmodelc`, `learnable_sil_emb.bin` and `pre_encode_proj_t.bin` from the same place.
-   - `Models/asr/`: `e17m.mlmodelc` (encoder), `cai_q4m/` (Core AI decoder), `embed.f16` and `vocab.json`. We exported these ourselves during the ANE evaluation; the export scripts and process are in the research notes (luoke-research-private) and in `~/lk-asr-ane/` on the mini.
-   - `Models/tidy/`: the tidy model, laid out as below. `tokenizer.json` is the original one from Qwen3.5-0.8B. `ane/` is our own export with no public download; ask the maintainers for it.
+   - `Models/asr/`: `e17m.mlmodelc` (encoder), `cai_q4m/` (Core AI decoder), `embed.f16` and `vocab.json`. Prebuilt weights are on [luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE), and export scripts live in [luokelabs/qwen3-asr-ane](https://github.com/luokelabs/qwen3-asr-ane).
+   - `Models/tidy/`: the tidy model, laid out as below. `ane/` (`embed_tokens_fp16.npy` and `lut4_c3p/`) and `tokenizer.json` can be downloaded from [luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE); export scripts live in [luokelabs/qwen3.5-0.8b-ane](https://github.com/luokelabs/qwen3.5-0.8b-ane).
 
      ```
      Models/tidy/
@@ -127,6 +127,6 @@ ANE=1 build/dd-mac/Build/Products/Release/tidybench Models/tidy <text.txt>
 
 - Nemotron 3 Diarization: NVIDIA OpenMDW License v1.1. The Core ML conversion and runtime come from [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache 2.0, pinned to commit `21da845`).
 - Qwen3-ASR-1.7B: Apache 2.0.
-- Qwen3.5-0.8B: see the license on the model's release page.
+- Qwen3.5-0.8B: Apache 2.0.
 - [MLX Swift](https://github.com/ml-explore/mlx-swift): MIT.
-- The code in this repository is for internal use only.
+- Code in this repository: [Apache 2.0](LICENSE) (research demo release; no support or update guarantees).
