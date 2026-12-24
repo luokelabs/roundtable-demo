@@ -16,10 +16,13 @@ final class MLXASRDecoder: ASRTextDecoder {
     }
     struct Layer { let q, k, v, o, gate, up, down: QL; let qn, kn, inN, postN: MLXArray }
     let layers: [Layer]; let norm: MLXArray; let head: QL
-    let NL = 28, NH = 16, NKVh = 8, cap = 576
+    let NL = 28, NH = 16, NKVh = 8
+    private(set) var cap: Int
     var kc: [MLXArray] = [], vc: [MLXArray] = []
+    private var other: (cap: Int, kc: [MLXArray], vc: [MLXArray])?
 
-    init(url: URL) throws {
+    init(url: URL, cap: Int = 576) throws {
+        self.cap = cap
         let w = try loadArrays(url: url)
         let q = try JSONSerialization.jsonObject(with: Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent("quant.json"))) as! [String: Any]
         let bits = q["bits"] as! [String: Int]
@@ -41,6 +44,15 @@ final class MLXASRDecoder: ASRTextDecoder {
         kc = (0..<NL).map { _ in MLXArray.zeros([1, NKVh, cap, HD], dtype: .float16) }
         vc = (0..<NL).map { _ in MLXArray.zeros([1, NKVh, cap, HD], dtype: .float16) }
         eval(kc + vc)
+    }
+
+    /// Changes to a second, small memory for one line on its own, and back.
+    func swap() {
+        let o = other ?? { () -> (cap: Int, kc: [MLXArray], vc: [MLXArray]) in
+            let make = { (0..<self.NL).map { _ in MLXArray.zeros([1, self.NKVh, 1024, HD], dtype: .float16) } }
+            return (1024, make(), make())
+        }()
+        other = (cap, kc, vc); (cap, kc, vc) = o
     }
 
     /// x: [1, L, D] at positions start..<start+L. Returns argmax of the last row, or of every row.

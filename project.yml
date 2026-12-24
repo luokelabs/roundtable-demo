@@ -36,6 +36,31 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  # MOSS alone on the iPhone, on the Neural Engine (put Models/moss here instead for the GPU). Uses the id of the MOSS Bench test app, so it can sit next to Roundtable.
+  Roundtable-MOSS-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/RoundtableApp.swift
+      - { path: App/Demo, type: folder, buildPhase: resources }
+      - { path: Models/moss-ane, type: folder, buildPhase: resources, optional: true }
+    info:
+      path: App/Info-MOSS-iOS.plist
+      properties:
+        UIBackgroundModes: [audio]
+    entitlements:
+      path: App/Moss-iOS.entitlements
+      properties: { com.apple.developer.kernel.increased-memory-limit: true }
+    dependencies: [{ package: RoundtableKit }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.luoke.mossbench
+        INFOPLIST_KEY_CFBundleDisplayName: Roundtable MOSS
+        DEVELOPMENT_TEAM: X53M8444K4
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
   Roundtable-macOS:
     type: application
     platform: macOS
@@ -43,6 +68,7 @@ targets:
       - path: App/RoundtableApp.swift
       - { path: App/Demo, type: folder, buildPhase: resources }
       - { path: Models/diarizer, type: folder, buildPhase: resources }
+      - { path: Models/moss, type: folder, buildPhase: resources, optional: true }
       - { path: Models/asr, type: folder, buildPhase: resources }
       - { path: Models/tidy, type: folder, buildPhase: resources }
     dependencies: [{ package: RoundtableKit }]

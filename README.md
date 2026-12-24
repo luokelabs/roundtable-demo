@@ -25,7 +25,7 @@
 | 部分 | 模型 | 跑在哪 |
 |---|---|---|
 | 谁在说话（最多 8 人） | NVIDIA Nemotron 3 Diarization 的 Core AI 版（权重 int8，100 MB），Mac 和 iPhone 用同一份；流式参数和说话人记忆来自 FluidAudio | ANE |
-| 说了什么 + 什么语言 | Qwen3-ASR-1.7B：编码器 Core ML（fp16，606 MB，8 秒窗口）+ 解码器 Core AI（4 位查表量化，`down_proj` 留 int8，992 MB）+ 词嵌入表（fp16，mmap） | ANE |
+| 说了什么 + 什么语言 | Qwen3-ASR-1.7B：Core AI 编码器（4 / 6 / 8 位混合查表量化，229 MB，8 秒窗口）+ Core AI 解码器（4 位查表量化，`k_proj` 和 `down_proj` 留 int8，1,069 MB）+ 词嵌入表（fp16，mmap） | ANE |
 
 - 提示里不再强制写 `language Chinese`，模型自己输出 `language X<asr_text>文字`，就得到了语言。
 - 边听边出字：每 0.4 秒左右对正在说的这段识别一次，上一次的结果当草稿一次验证（最多 64 个 token），所以反复识别很便宜；一段说完再整段识别一次定稿。
@@ -57,7 +57,7 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 | 路径 | 内容 |
 |---|---|
 | `App/RoundtableApp.swift` | 应用入口（Mac、iPhone 共用） |
-| `Kit/Sources/RoundtableKit/` | 引擎和界面：`Session.swift`（边播边喂的流水线）、`Engine.swift` / `StreamingDiarizer.swift` / `DiarizerModel.swift`（说话人）、`SeatLights.swift`（座位灯）、`Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift`（语音识别）、`Alternatives.swift`（候选字和置信度）、`RoundtableView.swift`（圆桌界面）、`TidyView.swift` / `Tidy.swift`（转写整理页）、`AneTree.swift`（整理模型，ANE）、`Qwen35Small.swift` / `MLXASR.swift`（整理和转写的 GPU 版）、`Placement.swift`（查模型跑在 ANE/GPU/CPU 哪里）、`Memory.swift` |
+| `Kit/Sources/RoundtableKit/` | 引擎和界面：`Session.swift`（边播边喂的流水线）、`Engine.swift` / `StreamingDiarizer.swift` / `DiarizerModel.swift`（说话人）、`SeatLights.swift`（座位灯）、`Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift`（语音识别）、`Alternatives.swift`（候选字和置信度）、`RoundtableView.swift`（圆桌界面）、`TidyView.swift` / `Tidy.swift`（转写整理页）、`AneTree.swift`（整理模型，ANE）、`Qwen35Small.swift` / `MLXASR.swift`（整理和转写的 GPU 版）、`Memory.swift` |
 | `Kit/Sources/rtbench/` | 命令行测试：说话人和转写 |
 | `Kit/Sources/tidybench/` | 命令行测试：文字整理 |
 | `docs/tidy-prompt.txt` | 整理模型的提示词 |
@@ -74,7 +74,7 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 
 1. **放模型**（不在仓库里，默认需要的共约 3.3 GB）：
    - `Models/diarizer/`（102 MB）：`learnable_sil_emb.bin`、`pre_encode_proj_t.bin` 来自 [FluidInference 的 Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference)；`nemotron3_fast32_int8.aimodel` 用同一处的 `Nemotron3Diarizer_fast32.mlmodelc` 导出：`python3 tools/export_diarizer.py Nemotron3Diarizer_fast32.mlmodelc Models/diarizer/nemotron3_fast32_int8.aimodel`（需要 torch、coreai-torch、coreai-opt）。
-   - `Models/asr/`：`e17m.mlmodelc`（编码器）、`cai_q4m/`（Core AI 解码器）、`embed.f16`、`vocab.json`。这是 ANE 评测时自己导出的，导出脚本和过程见研究记录（luoke-research-private）和 mini 上的 `~/lk-asr-ane/`。
+   - `Models/asr/`：`e17m.aimodel`（编码器）、`cai_q4m/`（解码器）、`embed.f16`、`vocab.json`，在 [luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE)（v2）：`hf download luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE --local-dir Models/asr`。编码器和解码器都是 Core AI 格式；旧的 `e17m.mlmodelc` 不再使用，请删掉，否则会一起打包进应用。导出脚本在 [luokelabs/qwen3-asr-ane](https://github.com/luokelabs/qwen3-asr-ane)。
    - `Models/tidy/`：整理模型，按下面的结构放。`tokenizer.json` 是 Qwen3.5-0.8B 原版的；`ane/` 是自己导出的，没有公开下载，需要向维护者要。
 
      ```
@@ -97,7 +97,14 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
    转写整理页的示例是 `App/Demo/tidy/1.wav` 到 `4.wav`，同样不进仓库。自己录四句英文放进去就行，按钮名依次是改口、口头禅、重复、数字；缺哪条就少哪个按钮，录音功能不受影响。
 3. `xcodegen` 生成工程，打开 `Roundtable.xcodeproj`，选 `Roundtable-iOS` 或 `Roundtable-macOS` 运行。iPhone 要改成自己的签名团队；我们测试时还加了 `com.apple.developer.kernel.increased-memory-limit` 权限，`project.yml` 里没有配，需要自己加。
 
-启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--placement` 打印语音识别编码器实际跑在 ANE / GPU / CPU 的哪里（Core AI 模型查不了），`--mem` 打印内存。转写整理页：`--tidy-all` 把示例放两轮，`--tidy-bench <轮数>` 不出声地按实时速度跑示例并记录耗时和功率，`--asr-gpu` / `--tidy-gpu` 把转写 / 整理换到 GPU。
+圆桌页还有第二条流水线 **MOSS + 声纹**：MOSS-Transcribe-Diarize（0.9B，8 位）一个模型直接写出谁说了什么，再用一个小声纹模型（WeSpeaker，CPU）把说过话的人认回原来的座位。模型文件在 [luokelabs/MOSS-Transcribe-Diarize-CoreAI-ANE](https://huggingface.co/luokelabs/MOSS-Transcribe-Diarize-CoreAI-ANE)：
+
+- Mac：`gpu/` 里的文件放进 `Models/moss/`（1.3 GB），圆桌页就多一个切换按钮，MOSS 跑在 GPU。没有这个文件夹就不显示。
+- iPhone：`ane/` 里的文件放进 `Models/moss-ane/`（1.4 GB），运行 `Roundtable-MOSS-iOS`。这是单独的应用，只有 MOSS，跑在 ANE。
+- 文字约每秒重写一次，最近几行还会变；最多分清 8 个人；切窗口前后（约每分钟一次）更新会慢到 2–5 秒；多种语言混在一起时，MOSS 有时会写错语言，现在每句话会单独再听一遍来纠正，个别词仍可能写错。iPhone 15 Plus 能跑但偏慢：手机热的时候文字最多晚约 9 秒；点停止后先写出最后几句（约 2–6 秒），再校对几秒。转换方法、实测和已知问题见 [moss-transcribe-diarize-ane](https://github.com/luokelabs/moss-transcribe-diarize-ane)。
+- 启动参数：`--moss` 一打开就用它，再加 `--only` 就不加载其他模型。`mossbench` 用来跑单个文件。
+
+启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--mem` 打印内存，`--mute` 不出声，`--record <文件.wav>` 保存麦克风听到的声音。转写整理页：`--tidy-all` 把示例放两轮，`--tidy-bench <轮数>` 不出声地按实时速度跑示例并记录耗时和功率，`--asr-gpu` / `--tidy-gpu` 把转写 / 整理换到 GPU。
 
 命令行测试：
 

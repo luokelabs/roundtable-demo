@@ -10,12 +10,13 @@ private let palette: [Color] = [
 
 public struct RoundtableView: View {
     @ObservedObject var session: RoundtableSession
-    let demo: URL?
+    let demo: URL?, mossDirectory: URL?
     @State private var picking = false
     @State private var renaming: Int?
     @State private var draft = ""
 
-    public init(session: RoundtableSession, demo: URL?) { self.session = session; self.demo = demo }
+    /// With `mossDirectory`, a switch chooses between the two pipelines.
+    public init(session: RoundtableSession, demo: URL?, mossDirectory: URL? = nil) { self.session = session; self.demo = demo; self.mossDirectory = mossDirectory }
 
     public var body: some View {
         GeometryReader { g in
@@ -32,7 +33,7 @@ public struct RoundtableView: View {
                     stage.frame(height: g.size.height * 0.56)
                     TranscriptView(session: session)
                 }
-                Text(session.status + "　" + session.asrStatus).font(.caption2).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
+                Text(session.statusLine).font(.caption2).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
                 controls
             }
         }
@@ -57,20 +58,29 @@ public struct RoundtableView: View {
 
     private var controls: some View {
         HStack(spacing: 10) {
+            if let mossDirectory {
+                Picker("Pipeline", selection: Binding(get: { session.pipeline }, set: { p in Task { await session.use(p, mossDirectory: mossDirectory) } })) {
+                    ForEach(RoundtableSession.Pipeline.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(session.running)
+            }
+            Group { buttons }.disabled(!session.canStart)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
             if session.running {
-                Button { session.stop() } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(.borderedProminent)
+                Button { session.finish() } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(.borderedProminent)
             } else {
                 if let demo {
                     Button { session.play(demo) } label: { Label("Demo", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
                 }
                 Button { Task { await session.listen() } } label: { Label("Mic", systemImage: "mic.fill") }.buttonStyle(.bordered)
                 #if os(iOS)
-                Button { Task { await session.listen(meeting: true) } } label: { Label("Meeting", systemImage: "phone.bubble.fill") }.buttonStyle(.bordered)
+                if session.runsInBackground { Button { Task { await session.listen(meeting: true) } } label: { Label("Meeting", systemImage: "phone.bubble.fill") }.buttonStyle(.bordered) }     // the GPU cannot be used in the background
                 #endif
                 Button { picking = true } label: { Label("File", systemImage: "folder") }.buttonStyle(.bordered)
             }
-        }
-        .disabled(!session.ready || !session.asrReady)
     }
 }
 
