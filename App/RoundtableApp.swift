@@ -28,15 +28,10 @@ struct RoundtableApp: App {
             }
                 .preferredColorScheme(.dark)   // both pages are dark: status bar and tab bar match
                 .task {
-                    #if os(iOS)
-                    let preset = "fast32-split-w8a8", folder = "ios", units = MLComputeUnits.cpuAndNeuralEngine
-                    #else
-                    let preset = "fast32", folder = "mac", units = MLComputeUnits.all
-                    #endif
                     let args0 = CommandLine.arguments
                     let mem = args0.contains("--mem")
                     if mem { print("MEM start:", memoryLine()) }
-                    await session.load(preset: preset, directory: Bundle.main.resourceURL!.appendingPathComponent(folder), units: units)
+                    await session.load(directory: Bundle.main.resourceURL!.appendingPathComponent("diarizer"))
                     if mem { print("MEM diarizer loaded:", memoryLine()) }
                     // Testing: --asr-gpu runs speech recognition (encoder + decoder) on the GPU instead of the ANE.
                     await session.loadRecognizer(directory: Bundle.main.resourceURL!.appendingPathComponent("asr"), gpu: args0.contains("--asr-gpu"))
@@ -74,8 +69,18 @@ struct RoundtableApp: App {
                         NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { _ in print("APP", label); fflush(stdout) }
                     }
                     #endif
-                    // Testing: --play <path> opens a recording, --autoplay the bundled one, --log prints every result as it came.
+                    // Testing: --preview-bench <rounds> plays the bundled recording silently without and with speaker previews.
+                    if let i = args0.firstIndex(of: "--preview-bench"), let demo {
+                        #if os(iOS)
+                        UIApplication.shared.isIdleTimerDisabled = true
+                        #endif
+                        await session.benchPreviews(demo, rounds: i + 1 < args0.count ? Int(args0[i + 1]) ?? 2 : 2)
+                        print("PREVIEW BENCH DONE"); fflush(stdout)
+                        exit(0)
+                    }
+                    // Testing: --play <path> opens a recording, --autoplay the bundled one, --log prints every result as it came, --mute plays without sound.
                     let args = CommandLine.arguments
+                    session.muted = args.contains("--mute")
                     if let i = args.firstIndex(of: "--play"), i + 1 < args.count { session.play(URL(fileURLWithPath: args[i + 1])) }
                     if args.contains("--autoplay"), let demo { session.play(demo) }
                     if args.contains("--log") {
@@ -89,11 +94,9 @@ struct RoundtableApp: App {
                         }
                     }
                     if args.contains("--placement") {
-                        let root = Bundle.main.resourceURL!
-                        let models = (try? FileManager.default.contentsOfDirectory(at: root.appendingPathComponent(folder), includingPropertiesForKeys: nil)) ?? []
-                        for m in models + [root.appendingPathComponent("asr/e17m.mlmodelc")] where m.pathExtension == "mlmodelc" {
-                            print("PLACEMENT", m.lastPathComponent, await placement(m, .cpuAndNeuralEngine))
-                        }
+                        // Only the recognizer's encoder is Core ML; Core AI cannot tell where its models run.
+                        let encoder = Bundle.main.resourceURL!.appendingPathComponent("asr/e17m.mlmodelc")
+                        print("PLACEMENT", encoder.lastPathComponent, await placement(encoder, .cpuAndNeuralEngine))
                     }
                 }
         }

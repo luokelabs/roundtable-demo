@@ -83,7 +83,7 @@ private struct TableView: View {
             let seat = min(g.size.width, g.size.height) * 0.17
             let rx = min(g.size.width / 2 - seat * 0.62, g.size.height * 0.95), ry = g.size.height / 2 - seat * 0.82
             let c = CGPoint(x: g.size.width / 2, y: g.size.height / 2)
-            let now = (0..<speakerSlots).filter { session.level($0) > 0.5 }
+            let now = session.seats
             ZStack {
                 Ellipse()
                     .fill(RadialGradient(colors: [Color(white: 0.21), Color(white: 0.13)], center: .center, startRadius: 0, endRadius: max(rx, ry)))
@@ -99,8 +99,8 @@ private struct TableView: View {
                 .frame(width: max(0, (rx - seat) * 1.6)).position(c)
                 ForEach(0..<speakerSlots, id: \.self) { i in
                     let a = Double(i) / Double(speakerSlots) * 2 * .pi - .pi / 2
-                    Seat(name: session.names[i], color: palette[i], level: Double(session.level(i)),
-                         heard: session.talkTime[i] >= 0.2, seconds: session.talkTime[i], language: session.language(i), size: seat)
+                    Seat(name: session.names[i], color: palette[i], on: now.contains(i), level: Double(session.level(i)),
+                         known: session.talkTime[i] >= 0.2, seconds: session.talkTime[i], language: session.language(i), size: seat)
                         .onTapGesture { rename(i) }
                         .position(x: c.x + rx * cos(a), y: c.y + ry * sin(a))
                 }
@@ -110,20 +110,21 @@ private struct TableView: View {
 }
 
 private struct Seat: View {
-    let name: String, color: Color, level: Double, heard: Bool, seconds: Double, language: String?, size: CGFloat
+    let name: String, color: Color, on: Bool, level: Double, known: Bool, seconds: Double, language: String?, size: CGFloat
     var body: some View {
-        let on = level > 0.5
+        // A voice that only a preview has seen so far lights its seat too, with a dashed ring until it is confirmed.
+        let heard = known || on
         VStack(spacing: 3) {
             ZStack {
                 Circle().fill(color.opacity(on ? 0.28 : 0)).scaleEffect(on ? 1.15 + 0.15 * level : 1)
                 Circle().fill(heard ? color.opacity(on ? 1 : 0.38) : Color(white: 0.17))
-                Circle().stroke(heard ? color : Color(white: 0.30), style: StrokeStyle(lineWidth: on ? 3 : 1.2, dash: heard ? [] : [4, 4]))
+                Circle().stroke(heard ? color : Color(white: 0.30), style: StrokeStyle(lineWidth: on ? 3 : 1.2, dash: known ? [] : [4, 4]))
                 Image(systemName: on ? "waveform" : "person.fill").font(.system(size: size * 0.36, weight: .semibold))
                     .foregroundStyle(heard ? Color.white : Color(white: 0.4))
             }
             .frame(width: size * 0.82, height: size * 0.82)
             Text(heard ? name : "Empty").font(.caption2).lineLimit(1).foregroundStyle(heard ? .primary : .secondary)
-            Text(heard ? (language.map { $0 + " · " } ?? "") + clock(seconds) : " ")
+            Text(known ? (language.map { $0 + " · " } ?? "") + clock(seconds) : " ")
                 .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
                 .foregroundStyle(language == nil ? Color.secondary : color)
         }
@@ -191,7 +192,7 @@ private struct TranscriptView: View {
     }
 }
 
-/// One lane per speaker for the last 30 s. The line is now; bars stop where the diarizer has got to.
+/// One lane per speaker for the last 30 s. The line is now; pale bars are previews, which turn solid when confirmed.
 private struct LanesView: View {
     @ObservedObject var session: RoundtableSession
     private let window = 30.0
@@ -199,20 +200,19 @@ private struct LanesView: View {
         Canvas { ctx, size in
             let h = size.height / CGFloat(speakerSlots)
             let start = max(0, session.playhead - window)
-            let frames = session.activity.count / speakerSlots
-            let lo = Int(start * 100), hi = min(frames, Int(session.running ? session.lit * 100 : session.frontier * 100))
+            let lo = Int(start * 100), hi = Int(session.lit * 100), sure = session.activity.count / speakerSlots
             for s in 0..<speakerSlots {
                 let y = CGFloat(s) * h + 2
                 ctx.fill(Path(roundedRect: CGRect(x: 0, y: y, width: size.width, height: h - 4), cornerRadius: 3), with: .color(Color(white: 0.13)))
                 var open: Int?
                 guard lo < hi else { continue }
                 for f in lo...hi {
-                    let on = f < hi && session.activity[f * speakerSlots + s] > 0.5
+                    let on = f < hi && session.activity(f, s) > 0.5
                     if on, open == nil { open = f }
-                    if !on, let o = open {
+                    if !on || f == sure, let o = open {
                         let x0 = CGFloat((Double(o) / 100 - start) / window) * size.width, x1 = CGFloat((Double(f) / 100 - start) / window) * size.width
-                        ctx.fill(Path(roundedRect: CGRect(x: x0, y: y, width: max(1.5, x1 - x0), height: h - 4), cornerRadius: 3), with: .color(palette[s]))
-                        open = nil
+                        ctx.fill(Path(roundedRect: CGRect(x: x0, y: y, width: max(1.5, x1 - x0), height: h - 4), cornerRadius: 3), with: .color(palette[s].opacity(o < sure ? 1 : 0.5)))
+                        open = on ? f : nil
                     }
                 }
             }

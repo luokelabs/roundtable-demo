@@ -1,6 +1,5 @@
-// Owns the FluidAudio diarizer (not thread-safe) and turns 16 kHz mono audio into per-speaker activity.
+// Owns the diarizer (not thread-safe) and turns 16 kHz mono audio into per-speaker activity.
 import AVFoundation
-import CoreML
 import FluidAudio
 import Foundation
 
@@ -20,32 +19,52 @@ public struct RoundtableError: LocalizedError {
 }
 
 public actor DiarizerEngine {
-    public nonisolated let latencySeconds: Double
-    private let diarizer: Nemotron3Diarizer
-    /// Wall time of each `feed` call that ran the model, in ms, and how many model chunks it covered.
-    public private(set) var chunkMs: [Double] = []
+    /// How far the confirmed results, and the previews, can be behind the audio.
+    public nonisolated let latencySeconds: Double, previewLatencySeconds: Double
+    private let diarizer: StreamingDiarizer
+    /// Wall time of each `feed` call that completed chunks, in ms per chunk, and of each preview.
+    public private(set) var chunkMs: [Double] = [], previewMs: [Double] = []
 
-    /// `directory` holds the preset's .mlmodelc next to its .bin files.
-    public init(preset: String, directory: URL, units: MLComputeUnits) async throws {
-        guard let config = Nemotron3Config.preset(named: preset) else { throw RoundtableError("Unknown preset \(preset)") }
-        let models = try await Nemotron3Models.load(config: config, directory: directory, computeUnits: units)
-        diarizer = Nemotron3Diarizer(config: config, models: models)
-        latencySeconds = config.latencySeconds
+    public struct Update: Sendable {
+        /// New confirmed activity, [frames * 8]; final.
+        public var activity: [Float] = []
+        /// Tentative activity of all frames after the confirmed ones, [frames * 8]; replaces the previous preview.
+        /// nil: no new one was due, so the previous one still stands (less what has been confirmed since).
+        public var preview: [Float]?
     }
 
-    public func reset() { diarizer.reset(); chunkMs = [] }
+    /// `directory` holds the Core AI model next to its .bin files, see `DiarizerModel`.
+    public init(directory: URL) async throws {
+        diarizer = StreamingDiarizer(model: try await DiarizerModel(directory: directory))
+        latencySeconds = diarizer.config.latencySeconds
+        previewLatencySeconds = Double(StreamingDiarizer.previewStep + StreamingDiarizer.previewHold) * 0.08
+    }
 
-    /// Returns new activity probabilities, [frames * 8], for whatever chunks this audio completes.
-    public func feed(_ samples: [Float], final: Bool = false) throws -> [Float] {
-        let t0 = DispatchTime.now().uptimeNanoseconds
-        if !samples.isEmpty { diarizer.appendAudio(samples) }
-        var results = try diarizer.processBufferedAudio()
-        if final { results += try diarizer.finishStream() }
-        if !results.isEmpty {
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6 / Double(results.count)
-            chunkMs += Array(repeating: ms, count: results.count)
-        }
-        return results.flatMap { $0.probabilities }
+    /// Testing: off gives only confirmed results.
+    public func setPreviews(_ on: Bool) { previews = on }
+    private var previews = true
+
+    // The model runs asynchronously, so without this a new recording could reset the diarizer in the middle of a call.
+    private var busy = false, waiting: [CheckedContinuation<Void, Never>] = []
+    private func enter() async { if busy { await withCheckedContinuation { waiting.append($0) } } else { busy = true } }
+    private func leave() { if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() } }
+
+    public func reset() async {
+        await enter(); defer { leave() }
+        diarizer.reset(); chunkMs = []; previewMs = []
+    }
+
+    public func feed(_ samples: [Float], final: Bool = false) async throws -> Update {
+        await enter(); defer { leave() }
+        var t = DispatchTime.now().uptimeNanoseconds, chunks = 0
+        func lap() -> Double { let n = DispatchTime.now().uptimeNanoseconds; defer { t = n }; return Double(n - t) / 1e6 }
+        var u = Update()
+        diarizer.append(samples)
+        while let p = try await diarizer.confirmed(final: final) { u.activity += p; chunks += 1 }
+        let ms = lap()
+        if chunks > 0 { chunkMs += Array(repeating: ms / Double(chunks), count: chunks) }
+        if final { u.preview = [] } else if previews, let p = try await diarizer.preview() { u.preview = p; previewMs.append(lap()) }
+        return u
     }
 
     public static func segments(_ probabilities: [Float]) -> [SpeakerSegment] {

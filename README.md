@@ -24,12 +24,12 @@
 
 | 部分 | 模型 | 跑在哪 |
 |---|---|---|
-| 谁在说话（最多 8 人） | NVIDIA Nemotron 3 Diarization，FluidAudio 的 Core ML 版。Mac 用 `fast32`（193 MB），iPhone 用 `fast32-split-w8a8`（97 MB，int8） | ANE |
+| 谁在说话（最多 8 人） | NVIDIA Nemotron 3 Diarization 的 Core AI 版（权重 int8，100 MB），Mac 和 iPhone 用同一份；流式参数和说话人记忆来自 FluidAudio | ANE |
 | 说了什么 + 什么语言 | Qwen3-ASR-1.7B：编码器 Core ML（fp16，606 MB，8 秒窗口）+ 解码器 Core AI（4 位查表量化，`down_proj` 留 int8，992 MB）+ 词嵌入表（fp16，mmap） | ANE |
 
 - 提示里不再强制写 `language Chinese`，模型自己输出 `language X<asr_text>文字`，就得到了语言。
 - 边听边出字：每 0.4 秒左右对正在说的这段识别一次，上一次的结果当草稿一次验证（最多 64 个 token），所以反复识别很便宜；一段说完再整段识别一次定稿。
-- 说话人模型每 2.56 秒出一块，延迟 2.88 秒，所以座位灯比文字晚约 3 秒；在它判断出来之前，文字先显示“正在判断是谁…”。
+- 说话人模型每 2.56 秒出一块，延迟 2.88 秒。中间每 0.64 秒用同一个模型对已听到的部分先预览一次，所以有人开口约 1.2 秒后座位灯就亮；没人接话时灯会多亮 0.8 秒，免得短暂停顿就闪。预览（浅色条，新声音是虚线圈）之后可能会改；转写和发言时长只用确认后的结果。说话人确认之前，文字先显示“正在判断是谁…”。
 
 ### 候选字和置信度（给输入法用）
 
@@ -57,11 +57,12 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 | 路径 | 内容 |
 |---|---|
 | `App/RoundtableApp.swift` | 应用入口（Mac、iPhone 共用） |
-| `Kit/Sources/RoundtableKit/` | 引擎和界面：`Session.swift`（边播边喂的流水线）、`Engine.swift`（说话人）、`Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift`（语音识别）、`Alternatives.swift`（候选字和置信度）、`RoundtableView.swift`（圆桌界面）、`TidyView.swift` / `Tidy.swift`（转写整理页）、`AneTree.swift`（整理模型，ANE）、`Qwen35Small.swift` / `MLXASR.swift`（整理和转写的 GPU 版）、`Placement.swift`（查模型跑在 ANE/GPU/CPU 哪里）、`Memory.swift` |
+| `Kit/Sources/RoundtableKit/` | 引擎和界面：`Session.swift`（边播边喂的流水线）、`Engine.swift` / `StreamingDiarizer.swift` / `DiarizerModel.swift`（说话人）、`SeatLights.swift`（座位灯）、`Transcriber.swift` / `QwenASR.swift` / `Mel.swift` / `CoreAIRun.swift`（语音识别）、`Alternatives.swift`（候选字和置信度）、`RoundtableView.swift`（圆桌界面）、`TidyView.swift` / `Tidy.swift`（转写整理页）、`AneTree.swift`（整理模型，ANE）、`Qwen35Small.swift` / `MLXASR.swift`（整理和转写的 GPU 版）、`Placement.swift`（查模型跑在 ANE/GPU/CPU 哪里）、`Memory.swift` |
 | `Kit/Sources/rtbench/` | 命令行测试：说话人和转写 |
 | `Kit/Sources/tidybench/` | 命令行测试：文字整理 |
 | `docs/tidy-prompt.txt` | 整理模型的提示词 |
 | `tools/make_demo.py` | 用 macOS 语音合成生成多人录音和标准答案 |
+| `tools/export_diarizer.py` | 导出说话人模型的 Core AI 版 |
 | `tools/score.py` | 算 DER、说话人数和语言对错 |
 | `tools/score_alternatives.py` | 统计候选字有多大用、阈值定多少 |
 | `docs/asr-alternatives.md` | 候选字和置信度的用法和实测 |
@@ -72,8 +73,7 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 需要 Xcode 27（iOS 27 / macOS 27，Core AI 要求）、[xcodegen](https://github.com/yonaskolb/XcodeGen)。
 
 1. **放模型**（不在仓库里，默认需要的共约 3.3 GB）：
-   - `Models/mac/`：[FluidInference 的 Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference) 里的 `Nemotron3Diarizer_fast32.mlmodelc` 和 `learnable_sil_emb.bin`。
-   - `Models/ios/`：同一处的 `Nemotron3Diarizer_s32_split_w8a8.mlmodelc`、`learnable_sil_emb.bin`、`pre_encode_proj_t.bin`。
+   - `Models/diarizer/`（102 MB）：`learnable_sil_emb.bin`、`pre_encode_proj_t.bin` 来自 [FluidInference 的 Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference)；`nemotron3_fast32_int8.aimodel` 用同一处的 `Nemotron3Diarizer_fast32.mlmodelc` 导出：`python3 tools/export_diarizer.py Nemotron3Diarizer_fast32.mlmodelc Models/diarizer/nemotron3_fast32_int8.aimodel`（需要 torch、coreai-torch、coreai-opt）。
    - `Models/asr/`：`e17m.mlmodelc`（编码器）、`cai_q4m/`（Core AI 解码器）、`embed.f16`、`vocab.json`。这是 ANE 评测时自己导出的，导出脚本和过程见研究记录（luoke-research-private）和 mini 上的 `~/lk-asr-ane/`。
    - `Models/tidy/`：整理模型，按下面的结构放。`tokenizer.json` 是 Qwen3.5-0.8B 原版的；`ane/` 是自己导出的，没有公开下载，需要向维护者要。
 
@@ -97,13 +97,13 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
    转写整理页的示例是 `App/Demo/tidy/1.wav` 到 `4.wav`，同样不进仓库。自己录四句英文放进去就行，按钮名依次是改口、口头禅、重复、数字；缺哪条就少哪个按钮，录音功能不受影响。
 3. `xcodegen` 生成工程，打开 `Roundtable.xcodeproj`，选 `Roundtable-iOS` 或 `Roundtable-macOS` 运行。iPhone 要改成自己的签名团队；我们测试时还加了 `com.apple.developer.kernel.increased-memory-limit` 权限，`project.yml` 里没有配，需要自己加。
 
-启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--placement` 打印模型实际跑在 ANE / GPU / CPU 的哪里，`--mem` 打印内存。转写整理页：`--tidy-all` 把示例放两轮，`--tidy-bench <轮数>` 不出声地按实时速度跑示例并记录耗时和功率，`--asr-gpu` / `--tidy-gpu` 把转写 / 整理换到 GPU。
+启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--placement` 打印语音识别编码器实际跑在 ANE / GPU / CPU 的哪里（Core AI 模型查不了），`--mem` 打印内存。转写整理页：`--tidy-all` 把示例放两轮，`--tidy-bench <轮数>` 不出声地按实时速度跑示例并记录耗时和功率，`--asr-gpu` / `--tidy-gpu` 把转写 / 整理换到 GPU。
 
 命令行测试：
 
 ```bash
 cd Kit && swift build -c release && cd ..
-Kit/.build/release/rtbench Models/mac fast32 all <音频> out.json Models/asr
+Kit/.build/release/rtbench Models/diarizer <音频> out.json Models/asr
 python3 tools/score.py <标准答案.json> out.json
 ```
 
@@ -116,7 +116,7 @@ ANE=1 build/dd-mac/Build/Products/Release/tidybench Models/tidy <文字.txt>
 
 ## 许可
 
-- Nemotron 3 Diarization：NVIDIA OpenMDW License v1.1；Core ML 转换和运行库来自 [FluidAudio](https://github.com/FluidInference/FluidAudio)（Apache 2.0，固定在提交 `21da845`）。
+- Nemotron 3 Diarization：NVIDIA OpenMDW License v1.1；权重和运行库来自 [FluidAudio](https://github.com/FluidInference/FluidAudio)（Apache 2.0，固定在提交 `21da845`）。
 - Qwen3-ASR-1.7B：Apache 2.0。
 - Qwen3.5-0.8B：以模型发布页的许可为准。
 - [MLX Swift](https://github.com/ml-explore/mlx-swift)：MIT。
