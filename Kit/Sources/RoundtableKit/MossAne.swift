@@ -177,13 +177,32 @@ private final class AneMossDecoder {
         } } }
     }
 
-    private func best(_ parts: [Buf], _ t: Int) -> Int {
-        var top = -Float.infinity, id = 0
-        for (i, b) in parts.enumerated() {
-            let n = b.shape[1], st = b.strides[1]
-            for v in 0..<n { let x = Float(b.p[v * st + t]); if x > top { top = x; id = i * n + v } }
+    /// The most likely token of a row; eight rows are read at once, as they are next to each other in memory.
+    private struct Best {
+        private let parts: [Buf]
+        private var from = -1, ids = [Int](repeating: 0, count: 8)
+        init(_ p: [Buf]) { parts = p }
+        subscript(_ t: Int) -> Int { mutating get {
+            if t / 8 != from { from = t / 8; read(from * 8) }
+            return ids[t % 8]
+        } }
+        private mutating func read(_ t: Int) {
+            var top = [Float16](repeating: -.infinity, count: 8)
+            for (i, b) in parts.enumerated() {
+                let n = b.shape[1], st = b.strides[1]
+                if t + 8 <= st {
+                    var best = SIMD8<Float16>(repeating: -.infinity), at = SIMD8<UInt16>(repeating: 0)
+                    precondition(n <= 65536)
+                    for v in 0..<n {
+                        let x = UnsafeRawPointer(b.p + v * st + t).loadUnaligned(as: SIMD8<Float16>.self), m = x .> best
+                        best.replace(with: x, where: m); at.replace(with: SIMD8<UInt16>(repeating: UInt16(truncatingIfNeeded: v)), where: m)
+                    }
+                    for k in 0..<8 where best[k] > top[k] { top[k] = best[k]; ids[k] = i * n + Int(at[k]) }
+                } else {
+                    for v in 0..<n { let x = b.p[v * st + t]; if x > top[0] { top[0] = x; ids[0] = i * n + v } }      // the one-row head
+                }
+            }
         }
-        return id
     }
 
     func generate(_ emb: UnsafePointer<Float16>, n N: Int, reuse: Int, table: Embedding, prefix: [Int], draft: [Int], eos: Set<Int>, stop: ([Int], Int) -> Bool) async throws -> (ids: [Int], calls: Int, ended: Bool) {
@@ -196,17 +215,18 @@ private final class AneMossDecoder {
         let y = C.entries[fit(n, C.sizes)]!.y!
         for d in 0..<width { headIn.p[d * headIn.strides[1]] = y.p[d * y.strides[1] + (n - 1)] }
         try await head.run()
-        var next = best(headOut, 0), out = prefix, d = AlignedDraft(draft)
+        var first = Best(headOut), next = first[0], out = prefix, d = AlignedDraft(draft), wide = true
         let start = N - prefix.count, rows = UnsafeMutablePointer<Float16>.allocate(capacity: 64 * width); defer { rows.deallocate() }
         while !eos.contains(next), start + out.count + 1 < cap {
             if start + out.count + 1 >= C.cap, let more = caches.first(where: { $0.cap > C.cap }) { copy(C.hist, 0, more.hist, 0, start + out.count); C = more; current = more }
             out.append(next)
-            let at = start + out.count - 1, guess = d.propose(out, min(C.verify.last! - 1, C.cap - at - 1)), T = fit(1 + guess.count, C.verify)
+            let at = start + out.count - 1, guess = d.propose(out, min((wide ? C.verify.last! : 8) - 1, C.cap - at - 1)), T = fit(1 + guess.count, C.verify)
             for (i, id) in ([next] + guess).enumerated() { table.read(id, to: rows + i * width) }
             try await step(C, T, rows, start: at, n: 1 + guess.count, logits: true); calls += 1
             let l = C.entries[T]!.logits!
-            var i = 0; next = best(l, 0)
-            while i < guess.count, next == guess[i] || Mark.close(out, next, guess[i]), !eos.contains(next) { out.append(guess[i]); i += 1; next = best(l, i) }
+            var i = 0, top = Best(l); next = top[0]
+            while i < guess.count, next == guess[i] || Mark.close(out, next, guess[i]), !eos.contains(next) { out.append(guess[i]); i += 1; next = top[i] }
+            wide = i == guess.count || i >= 8      // where the draft does not fit, 64 rows are a waste: 8 take half the time
             verified += 1
             if stop(out, verified) { return (out, calls, eos.contains(next)) }
         }

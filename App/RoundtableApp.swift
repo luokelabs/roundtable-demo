@@ -115,6 +115,10 @@ struct RoundtableApp: App {
                         // A bare name is a file in the app's Documents folder.
                         session.play(args[i + 1].hasPrefix("/") ? URL(fileURLWithPath: args[i + 1]) : URL.documentsDirectory.appendingPathComponent(args[i + 1]), muted: args.contains("--mute"))
                     }
+                    // Testing: --stop-after <s> presses the Stop button that many seconds into the audio.
+                    if let i = args.firstIndex(of: "--stop-after"), i + 1 < args.count, let s = Double(args[i + 1]) {
+                        Task { while session.playhead < s { try? await Task.sleep(for: .milliseconds(50)) }; print("STOP at \(session.playhead)"); fflush(stdout); session.finish() }
+                    }
                     if args.contains("--autoplay"), let demo { session.play(demo, muted: args.contains("--mute")) }
                     if args.contains("--log") {
                         Task {
