@@ -101,7 +101,7 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 
 - Mac：`gpu/` 里的文件放进 `Models/moss/`（1.3 GB），圆桌页就多一个切换按钮，MOSS 跑在 GPU。没有这个文件夹就不显示。
 - iPhone：`ane/` 里的文件放进 `Models/moss-ane/`（1.4 GB），运行 `Roundtable-MOSS-iOS`。这是单独的应用，只有 MOSS，跑在 ANE。
-- 文字约每秒重写一次，最近几行还会变；最多分清 8 个人；切窗口前后（约每分钟一次）更新会慢到 2–5 秒；多种语言混在一起时，MOSS 有时会写错语言，现在每句话会单独再听一遍来纠正，个别词仍可能写错。iPhone 15 Plus 能跑但偏慢：文字最多晚约 9 秒，录 10 分钟后停止要等 6–17 秒。转换方法、实测和已知问题见 [moss-transcribe-diarize-ane](https://github.com/luokelabs/moss-transcribe-diarize-ane)。
+- 文字约每秒重写一次，最近几行还会变；最多分清 8 个人；切窗口前后（约每分钟一次）更新会慢到 2–5 秒；多种语言混在一起时，MOSS 有时会写错语言，现在每句话会单独再听一遍来纠正，个别词仍可能写错。iPhone 15 Plus 能跑但偏慢：手机热的时候文字最多晚约 9 秒；点停止后先写出最后几句（约 2–6 秒），再校对几秒。转换方法、实测和已知问题见 [moss-transcribe-diarize-ane](https://github.com/luokelabs/moss-transcribe-diarize-ane)。
 - 启动参数：`--moss` 一打开就用它，再加 `--only` 就不加载其他模型。`mossbench` 用来跑单个文件。
 
 启动参数：`--autoplay` 放内置示例，`--play <文件>` 放指定录音，`--log` 打印每次识别结果，`--placement` 打印模型实际跑在 ANE / GPU / CPU 的哪里，`--mem` 打印内存，`--mute` 不出声，`--record <文件.wav>` 保存麦克风听到的声音。转写整理页：`--tidy-all` 把示例放两轮，`--tidy-bench <轮数>` 不出声地按实时速度跑示例并记录耗时和功率，`--asr-gpu` / `--tidy-gpu` 把转写 / 整理换到 GPU。

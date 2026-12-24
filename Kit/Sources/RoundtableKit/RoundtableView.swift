@@ -70,7 +70,7 @@ public struct RoundtableView: View {
 
     @ViewBuilder private var buttons: some View {
             if session.running {
-                Button { session.stop() } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(.borderedProminent)
+                Button { session.finish() } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(.borderedProminent)
             } else {
                 if let demo {
                     Button { session.play(demo) } label: { Label("Demo", systemImage: "play.fill") }.buttonStyle(.borderedProminent)

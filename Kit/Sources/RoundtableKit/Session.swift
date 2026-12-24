@@ -52,6 +52,8 @@ public final class RoundtableSession: ObservableObject {
     private var player: AVAudioPlayer?
     private var mic: AVAudioEngine?
     private var micObservers: [NSObjectProtocol] = []
+    /// Ends the audio but lets the models finish what they have heard, see `finish`.
+    private var endInput: (() -> Void)?
     private var countedFrames = 0
     private var cutter = UtteranceCutter()
     private var queue: [Utterance] = []
@@ -140,18 +142,30 @@ public final class RoundtableSession: ObservableObject {
         return runID
     }
 
+    /// The Stop button. MOSS still writes the last words it heard, then checks the last window; pressed again meanwhile it stops at once.
+    public func finish() {
+        guard pipeline == .moss, running, let end = endInput else { stop(); return }
+        endInput = nil; ticker = nil
+        mossStatus = "Writing the last words…"
+        end()
+    }
+
     public func stop() {
         if running, pipeline == .moss { mossStatus = "Stopped" }
         runID += 1
         work?.cancel(); work = nil
         asrWork = nil
-        ticker = nil
+        ticker = nil; endInput = nil
         player?.stop(); player = nil
+        closeMic()
+        pending = nil
+        running = false
+    }
+
+    private func closeMic() {
         if let mic { mic.inputNode.removeTap(onBus: 0); mic.stop() }
         mic = nil
         micObservers.forEach(NotificationCenter.default.removeObserver); micObservers = []
-        pending = nil
-        running = false
     }
 
     /// iOS gives apps in the background no GPU (MLX would abort), so MOSS on the GPU stops there. The Neural Engine goes on.
@@ -215,6 +229,12 @@ public final class RoundtableSession: ObservableObject {
                 say(pipeline == .moss ? "MOSS is listening while it plays; text and seats follow by 1 to 3 s"
                     : String(format: "Recognizing while playing; seat lights lag by about %.1f s", latency))
                 var fed = 0
+                endInput = { [weak self] in
+                    guard let self, let p = self.player else { return }
+                    let upTo = min(samples.count, max(fed, Int(p.currentTime * 16000)))
+                    p.stop(); self.player = nil
+                    push.yield((Array(samples[fed..<upTo]), true)); push.finish()
+                }
                 tick { [weak self] in
                     guard let self, let p = self.player else { return }
                     // Only what has already been played goes to the models.
@@ -223,7 +243,7 @@ public final class RoundtableSession: ObservableObject {
                     self.playhead = Double(upTo) / 16000
                     if upTo - fed >= 1600 || done {
                         push.yield((Array(samples[fed..<max(fed, upTo)]), done)); fed = max(fed, upTo)
-                        if done { push.finish(); self.player = nil; self.ticker = nil }
+                        if done { push.finish(); self.player = nil; self.ticker = nil; self.endInput = nil }
                     }
                 }
             } catch { if runID == run { fail(error) } }
@@ -274,6 +294,7 @@ public final class RoundtableSession: ObservableObject {
             try recorder.start()
             print("MIC recorder started, \(format.sampleRate) Hz"); fflush(stdout)
             mic = recorder
+            endInput = { [weak self] in self?.closeMic(); push.yield(([], true)); push.finish() }
             if pipeline == .moss { say("MOSS is listening; text and seats follow by 1 to 3 s") }
             else { status = meeting ? String(format: "Meeting mode: keeps listening in the background. Seat lights lag by about %.1f s", latency)
                              : String(format: "Listening; seat lights lag by about %.1f s", latency) }
@@ -325,18 +346,19 @@ public final class RoundtableSession: ObservableObject {
         }
     }
 
-    /// One update at a time, each with all audio that arrived meanwhile (at least a second).
+    /// One update at a time, each with all audio that arrived meanwhile (at least a second). At the end the last words are shown first;
+    /// then the last window is written once more and checked, which can take several seconds.
     private func pumpMoss() {
         guard asrWork == nil, let moss, mossInbox.count >= 16000 || mossEnded else { return }
-        let run = runID, samples = mossInbox, final = mossEnded, upTo = Double(offset) / 16000
-        mossInbox = []; mossEnded = false
+        let run = runID, samples = mossInbox, final = mossEnded && mossInbox.isEmpty, upTo = Double(offset) / 16000
+        mossInbox = []; if final { mossEnded = false; mossStatus = "Checking the text…" }
         asrWork = Task {
             do {
                 let u = try await moss.update(samples, final: final)
                 guard runID == run else { return }
                 asrWork = nil
                 show(u, upTo: upTo, final: final)
-                if final { running = false; mossStatus = "Playback finished"; for s in u.segments { note(String(format: "SEG %.2f %.2f %d ", s.start, s.end, s.person ?? -1) + s.text) } } else { pumpMoss() }
+                if final { running = false; mossStatus = "Finished"; for s in u.segments { note(String(format: "SEG %.2f %.2f %d ", s.start, s.end, s.person ?? -1) + s.text) } } else { pumpMoss() }
             } catch { if runID == run { fail(error) } }
         }
     }
