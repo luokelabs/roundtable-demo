@@ -46,6 +46,10 @@ final class MossAne {
         }
     }
 
+    /// Before and after one line on its own, which fits the small cache: if the window is in the big one, that stays as it is.
+    func setAside() -> Bool { decoder.setAside() }
+    func bringBack() -> Bool { decoder.bringBack() }
+
     func encode(mel: [Float], frames: Int, valid: Int) throws -> [Float16] { try encoder.run(mel: mel, frames: frames, valid: valid) }
 
     /// `ids` (audio rows at `pos`) and `prefix`, the part of the answer that is kept, make the prompt; its first `reuse` rows are still
@@ -143,6 +147,9 @@ private final class AneMossDecoder {
         keep.append(hf)
     }
 
+    func setAside() -> Bool { guard caches.count > 1, current === caches.last! else { return false }; current = caches[0]; return true }
+    func bringBack() -> Bool { let kept = current === caches[0]; current = caches.last!; return kept }      // false: it did not fit after all
+
     private func fit(_ n: Int, _ pool: [Int]) -> Int { pool.first { $0 >= n } ?? pool.last! }
 
     private func step(_ C: Cache, _ T: Int, _ rows: UnsafePointer<Float16>, start: Int, n: Int, logits: Bool) async throws {
@@ -199,7 +206,7 @@ private final class AneMossDecoder {
             try await step(C, T, rows, start: at, n: 1 + guess.count, logits: true); calls += 1
             let l = C.entries[T]!.logits!
             var i = 0; next = best(l, 0)
-            while i < guess.count, next == guess[i], !eos.contains(next) { out.append(next); i += 1; next = best(l, i) }
+            while i < guess.count, next == guess[i] || Mark.close(out, next, guess[i]), !eos.contains(next) { out.append(guess[i]); i += 1; next = best(l, i) }
             verified += 1
             if stop(out, verified) { return (out, calls, eos.contains(next)) }
         }
