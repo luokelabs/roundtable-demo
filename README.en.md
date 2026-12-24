@@ -25,7 +25,7 @@ Measured results are in [docs/results.md](docs/results.md) (in Chinese).
 | Part | Model | Runs on |
 |---|---|---|
 | Who is speaking (up to 8 people) | NVIDIA Nemotron 3 Diarization, in FluidAudio's Core ML version. Mac uses `fast32` (193 MB), iPhone uses `fast32-split-w8a8` (97 MB, int8) | ANE |
-| What was said, and in which language | Qwen3-ASR-1.7B: Core ML encoder (fp16, 606 MB, 8-second window) + Core AI decoder (4-bit lookup-table quantization, `down_proj` kept at int8, 992 MB) + embedding table (fp16, mmap) | ANE |
+| What was said, and in which language | Qwen3-ASR-1.7B: Core AI encoder (mixed 4 / 6 / 8-bit lookup tables, 229 MB, 8-second window) + Core AI decoder (4-bit lookup-table quantization, `k_proj` and `down_proj` kept at int8, 1,069 MB) + embedding table (fp16, mmap) | ANE |
 
 - The prompt no longer forces `language Chinese`. The model writes `language X<asr_text>text` itself, which gives us the language.
 - Live text: the current utterance is recognized again about every 0.4 s. The previous result is used as a draft and verified in one pass (up to 64 tokens), so repeating the work is cheap. When the utterance ends, it is recognized once more in full for the final text.
@@ -81,7 +81,7 @@ You need Xcode 27 (iOS 27 / macOS 27, required by Core AI) and [xcodegen](https:
 1. **Add the models** (not in the repository; about 3.3 GB for the default setup):
    - `Models/mac/`: `Nemotron3Diarizer_fast32.mlmodelc` and `learnable_sil_emb.bin` from [FluidInference's Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference).
    - `Models/ios/`: `Nemotron3Diarizer_s32_split_w8a8.mlmodelc`, `learnable_sil_emb.bin` and `pre_encode_proj_t.bin` from the same place.
-   - `Models/asr/`: `e17m.mlmodelc` (encoder), `cai_q4m/` (Core AI decoder), `embed.f16` and `vocab.json`. We exported these ourselves during the ANE evaluation; the export scripts and process are in the research notes (luoke-research-private) and in `~/lk-asr-ane/` on the mini.
+   - `Models/asr/`: `e17m.aimodel` (encoder), `cai_q4m/` (decoder), `embed.f16` and `vocab.json`, from [luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE) (v2): `hf download luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE --local-dir Models/asr`. Encoder and decoder are both Core AI; delete an old `e17m.mlmodelc`, which is no longer used and would still be bundled. The export scripts are in [luokelabs/qwen3-asr-ane](https://github.com/luokelabs/qwen3-asr-ane).
    - `Models/tidy/`: the tidy model, laid out as below. `tokenizer.json` is the original one from Qwen3.5-0.8B. `ane/` is our own export with no public download; ask the maintainers for it.
 
      ```

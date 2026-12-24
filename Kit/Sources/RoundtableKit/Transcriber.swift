@@ -1,6 +1,5 @@
 // Speech to text with automatic language detection. Without a forced language the model answers
 // "language French<asr_text>Bonjour ...", which gives both the language and the words.
-import CoreML
 import Foundation
 
 public struct Transcript: Codable, Equatable, Sendable {
@@ -24,7 +23,7 @@ public actor Transcriber {
     private let tail = [151670, 151645, 198, 151644, 77091, 198]                    // <|audio_end|>, assistant
     private let eos: Set<Int> = [151643, 151645], asrText = 151704
 
-    /// `directory` holds cai_q4m/, e17m.mlmodelc, embed.f16 and vocab.json.
+    /// `directory` holds cai_q4m/, e17m.aimodel, embed.f16 and vocab.json.
     public init(directory: URL, gpu: Bool = false) async throws {
         setenv("MPSGRAPH_ANE_BONDED_COMPILE_MODE", "2", 1)
         let fd = open(directory.appendingPathComponent("embed.f16").path, O_RDONLY)
@@ -39,12 +38,12 @@ public actor Transcriber {
             else { byte[Unicode.Scalar(extra)!] = UInt8(b); extra += 1 }
         }
         vocab = Dictionary(uniqueKeysWithValues: words.map { w, id in (id, w.unicodeScalars.compactMap { byte[$0] }) })
-        encoder = try Encoder(url: directory.appendingPathComponent("e17m.mlmodelc"), gpu: gpu)
-        let dir = directory.appendingPathComponent("cai_q4m")
+        let enc = directory.appendingPathComponent("e17m.aimodel"), dir = directory.appendingPathComponent("cai_q4m")
         if gpu {
+            encoder = try await Encoder(url: enc, gpu: true)
             // GPU: the MLX decoder (an ANE-shaped Core AI program forced onto the GPU is far slower).
             decoder = try MLXASRDecoder(url: directory.appendingPathComponent("mlx_q4m/decoder.safetensors"))
-        } else { do { decoder = try await Decoder(dir: dir, gpu: false) } catch {
+        } else { do { (encoder, decoder) = (try await Encoder(url: enc, gpu: false), try await Decoder(dir: dir, gpu: false)) } catch {
             // A stale Core AI compile cache (after a reinstall) fails the load: clear this app's own cache and recompile.
             #if os(iOS)
             for d in [FileManager.SearchPathDirectory.cachesDirectory, .applicationSupportDirectory] {
@@ -53,7 +52,7 @@ public actor Transcriber {
             #else
             throw error
             #endif
-            decoder = try await Decoder(dir: dir, gpu: false)
+            (encoder, decoder) = (try await Encoder(url: enc, gpu: false), try await Decoder(dir: dir, gpu: false))
         } }
     }
 
@@ -74,7 +73,7 @@ public actor Transcriber {
             for b in 0..<128 { for t in 0..<n { win[b * 800 + t] = Float16(m[b * frames + s + t]) } }
             // Three stride-2 convolutions over each 100-frame block: 13 tokens per full block.
             let valid = n / 100 * 13 + (rest == 0 ? 0 : (((rest - 1) / 2) / 2) / 2 + 1)
-            audio += try win.withUnsafeBytes { try encoder.run(mel: Data($0), valid: valid) }
+            audio += try await encoder.run(mel: win, valid: valid)
         }
         func rows(_ ids: [Int]) -> [Float16] { ids.flatMap { UnsafeBufferPointer(start: embed + $0 * D, count: D) } }
         let budget = 24 + Int(Double(x.count) / 16000 * 10)       // stops runaway repetition on noise
