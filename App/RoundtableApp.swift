@@ -133,7 +133,7 @@ struct RoundtableApp: App {
                     if args.contains("--placement") {
                         let root = Bundle.main.resourceURL!
                         let models = (try? FileManager.default.contentsOfDirectory(at: root.appendingPathComponent(folder), includingPropertiesForKeys: nil)) ?? []
-                        for m in models + [root.appendingPathComponent("asr/e17m.mlmodelc")] where m.pathExtension == "mlmodelc" {
+                        for m in models where m.pathExtension == "mlmodelc" {
                             print("PLACEMENT", m.lastPathComponent, await placement(m, .cpuAndNeuralEngine))
                         }
                     }

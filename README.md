@@ -25,7 +25,7 @@
 | 部分 | 模型 | 跑在哪 |
 |---|---|---|
 | 谁在说话（最多 8 人） | NVIDIA Nemotron 3 Diarization，FluidAudio 的 Core ML 版。Mac 用 `fast32`（193 MB），iPhone 用 `fast32-split-w8a8`（97 MB，int8） | ANE |
-| 说了什么 + 什么语言 | Qwen3-ASR-1.7B：编码器 Core ML（fp16，606 MB，8 秒窗口）+ 解码器 Core AI（4 位查表量化，`down_proj` 留 int8，992 MB）+ 词嵌入表（fp16，mmap） | ANE |
+| 说了什么 + 什么语言 | Qwen3-ASR-1.7B：Core AI 编码器（4 / 6 / 8 位混合查表量化，229 MB，8 秒窗口）+ Core AI 解码器（4 位查表量化，`k_proj` 和 `down_proj` 留 int8，1,069 MB）+ 词嵌入表（fp16，mmap） | ANE |
 
 - 提示里不再强制写 `language Chinese`，模型自己输出 `language X<asr_text>文字`，就得到了语言。
 - 边听边出字：每 0.4 秒左右对正在说的这段识别一次，上一次的结果当草稿一次验证（最多 64 个 token），所以反复识别很便宜；一段说完再整段识别一次定稿。
@@ -74,7 +74,7 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 1. **放模型**（不在仓库里，默认需要的共约 3.3 GB）：
    - `Models/mac/`：[FluidInference 的 Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference) 里的 `Nemotron3Diarizer_fast32.mlmodelc` 和 `learnable_sil_emb.bin`。
    - `Models/ios/`：同一处的 `Nemotron3Diarizer_s32_split_w8a8.mlmodelc`、`learnable_sil_emb.bin`、`pre_encode_proj_t.bin`。
-   - `Models/asr/`：`e17m.mlmodelc`（编码器）、`cai_q4m/`（Core AI 解码器）、`embed.f16`、`vocab.json`。这是 ANE 评测时自己导出的，导出脚本和过程见研究记录（luoke-research-private）和 mini 上的 `~/lk-asr-ane/`。
+   - `Models/asr/`：`e17m.aimodel`（编码器）、`cai_q4m/`（解码器）、`embed.f16`、`vocab.json`，在 [luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE)（v2）：`hf download luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE --local-dir Models/asr`。编码器和解码器都是 Core AI 格式；旧的 `e17m.mlmodelc` 不再使用，请删掉，否则会一起打包进应用。导出脚本在 [luokelabs/qwen3-asr-ane](https://github.com/luokelabs/qwen3-asr-ane)。
    - `Models/tidy/`：整理模型，按下面的结构放。`tokenizer.json` 是 Qwen3.5-0.8B 原版的；`ane/` 是自己导出的，没有公开下载，需要向维护者要。
 
      ```
