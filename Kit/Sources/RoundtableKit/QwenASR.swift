@@ -1,7 +1,6 @@
-// Qwen3-ASR-1.7B on the ANE, copied from ios-probe/Sources/Probe.swift (Core ML encoder, 4-chunk Core AI decoder,
-// 4-bit + int8 down_proj, host-owned KV).
+// Qwen3-ASR-1.7B on the ANE, copied from ios-probe/Sources/Probe.swift (encoder and 4-chunk decoder in Core AI,
+// 4-bit + int8 k_proj and down_proj, host-owned KV).
 import CoreAI
-import CoreML
 import Foundation
 
 let D = 2048, CAP = 512, NC = 4, T = 64, HP = 4, NKV = 8, HD = 128
@@ -113,26 +112,22 @@ final class Decoder {
 
 // MARK: encoder --------------------------------------------------------------------------------------------------
 
+/// Core AI program `main`: mel (1, 128, 800) + key mask km (1, 1, 1, 104) -> emb (1, 104, D).
 final class Encoder {
-    let model: MLModel
-    init(url: URL, gpu: Bool) throws {
-        let cfg = MLModelConfiguration(); cfg.computeUnits = gpu ? .cpuAndGPU : .cpuAndNeuralEngine
-        model = try MLModel(contentsOf: url, configuration: cfg)
+    private let model: AIModel, main: FnBinding, mel: Buf, km: Buf, emb: Buf
+    init(url: URL, gpu: Bool) async throws {
+        model = try await loadModel(url, gpu: gpu)
+        let f = try Fn(model, "main")
+        mel = try f.buf("mel"); km = try f.buf("km"); emb = try f.buf("emb")
+        main = try FnBinding(f, ["mel": mel, "km": km], ["emb": emb])
     }
     /// One 8 s window: mel (128 x 800 fp16) -> the first `valid` rows of (104, D).
-    func run(mel: Data, valid: Int) throws -> [Float16] {
-        let x = try MLMultiArray(shape: [1, 128, 800], dataType: .float16)
-        mel.withUnsafeBytes { src in x.withUnsafeMutableBytes { dst, _ in dst.copyMemory(from: src) } }
-        let km = try MLMultiArray(shape: [1, 1, 1, 104], dataType: .float16)
-        km.withUnsafeMutableBufferPointer(ofType: Float16.self) { p, _ in for i in 0..<104 { p[i] = i < valid ? 0 : NEG } }
-        let o = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["mel": x, "km": km]))
-        guard let e = o.featureValue(for: "emb")?.multiArrayValue else { throw ProbeError("encoder: no emb") }
-        let st = e.strides.map { $0.intValue }
+    func run(mel src: [Float16], valid: Int) async throws -> [Float16] {
+        for b in 0..<128 { for t in 0..<800 { mel.p[b * mel.strides[1] + t * mel.strides[2]] = src[b * 800 + t] } }
+        for t in 0..<104 { km.p[t * km.strides[3]] = t < valid ? 0 : NEG }
+        try await main.run()
         var rows = [Float16](repeating: 0, count: valid * D)
-        e.withUnsafeBufferPointer(ofType: Float16.self) { p in
-            for r in 0..<valid { for d in 0..<D { rows[r * D + d] = p[r * st[1] + d * st[2]] } }
-        }
+        for r in 0..<valid { for d in 0..<D { rows[r * D + d] = emb.p[r * emb.strides[1] + d * emb.strides[2]] } }
         return rows
     }
 }
-
