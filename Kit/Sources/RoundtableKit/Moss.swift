@@ -95,6 +95,8 @@ public actor MossTranscriber {
     private var prints: [String: [Float]] = [:]
     private var last: [MossSegment] = [], carried: [MossSegment] = []       // carried: what the window before this one had at its end
     private var reheard: [(start: Double, end: Double, text: String?)] = []      // finished runs heard once more on their own
+    private var checked: [(start: Double, end: Double, language: NLLanguage, text: String)] = []      // finished lines whose language is certain, see `fixLanguage`
+    private var aloneCalls = 0
 
     /// What was said more than `hold` seconds ago is kept as written, so an update writes only the newest part;
     /// before text is frozen for good it is written once more from the full window (`rewrite`), a little with every update.
@@ -116,7 +118,7 @@ public actor MossTranscriber {
     /// The Neural Engine calls suspend, so a stopped stream may still be finishing its last update when the next one starts.
     private func waitTurn() async { while busy { try? await Task.sleep(for: .milliseconds(10)) } }
 
-    public func reset() async { await waitTurn(); audio = []; base = 0; restartWindow(); frozen = []; people = People(limit: people.limit); prints = [:]; last = []; carried = []; reheard = [] }
+    public func reset() async { await waitTurn(); audio = []; base = 0; restartWindow(); frozen = []; people = People(limit: people.limit); prints = [:]; last = []; carried = []; reheard = []; checked = [] }
     private func restartWindow() { chunkRows = []; stable = 0; draft = []; lastTokens = 0; given = 0; kept = 0; second = nil }
 
     /// Adds audio and transcribes the window again. `final`: the stream has ended, decide everything.
@@ -126,6 +128,7 @@ public actor MossTranscriber {
         audio += samples
         let secs = Double(audio.count) / 16000
         var encMs = 0.0, calls = 0, tokens = 0
+        aloneCalls = 0
         if audio.count >= 8000 {
             // Fast speech can fill the decoder's memory before the window is that long.
             let cap = ane?.cap ?? gpu!.decoder.cap, crowded = lastTokens > cap - 600
@@ -151,12 +154,14 @@ public actor MossTranscriber {
             tokens = heard.ids.count + draft.count; lastTokens = tokens
             var segs = parse(draft)
             if !final, second == nil, crowded || secs > maxWindow { second = Second(heard: heard, last: draft, secs: secs, crowded: crowded, ids: Array(draft[..<min(given, draft.count)])) }
-            if !final, second != nil { calls += try await rewrite(budget - calls) }
             try await fixScript(&segs, final: final)
+            try await fixLanguage(&segs, budget: final ? .max : second != nil && lastTokens > cap - 450 ? 0 : budget - calls - aloneCalls, final: final)      // memory nearly full: the rewrite comes first
+            if !final, second != nil { if aloneCalls == 0 || budget - calls - aloneCalls >= 12 { calls += try await rewrite(budget - calls - aloneCalls) } }
             if !final, let w = second, w.done {
                 second = nil
                 var whole = parse(w.ids)
                 try await fixScript(&whole, final: false)
+                try await fixLanguage(&whole, budget: max(20, budget - calls - aloneCalls), final: false)      // these lines become final: at least one check
                 if let cut = cutPoint(whole, and: segs, now: Double(base) / 16000 + w.secs, force: w.crowded || full) {
                     var done = whole.filter { $0.end <= cut + 0.001 }
                     let known = people.sums.count
@@ -172,6 +177,7 @@ public actor MossTranscriber {
                 } else { label(&segs, settle: false); last = segs }
             } else { label(&segs, settle: final); last = segs }
         }
+        calls += aloneCalls
         return MossUpdate(segments: frozen + last, frozen: final ? frozen.count + last.count : frozen.count, ms: nowMs() - t0, window: secs, encoderMs: encMs, calls: calls, tokens: tokens)
     }
 
@@ -182,28 +188,115 @@ public actor MossTranscriber {
         let now = Double(base + audio.count) / 16000
         var i = 0
         while i < s.count {
-            var e = i; while e + 1 < s.count, s[e + 1].label == s[i].label, s[e + 1].start - s[e].end < 1 { e += 1 }
+            let empty = Self.wordless(s[i].text)      // only dots: MOSS heard somebody but wrote nothing down
+            var e = i; while !empty, e + 1 < s.count, !Self.wordless(s[e + 1].text), s[e + 1].label == s[i].label, s[e + 1].start - s[e].end < 1 { e += 1 }
             let run = s[i...e], from = run.first!.start, to = run.map(\.end).max()!, text = run.map(\.text).joined(separator: " ")
             defer { i += 1 }
-            guard readsOdd(text) else { i = e; continue }
+            guard empty || readsOdd(text) else { i = e; continue }
             var new = reheard.first { min($0.end, to) - max($0.start, from) > 0.8 * max($0.end - $0.start, to - from) }
             if new == nil, final || to < now - 1, to - from >= 1, to - from <= 29 {
-                new = (from, to, try await hearAlone(from, to, instead: text)); reheard.append(new!)
+                new = (from, to, try await hearAlone(from, to, instead: empty ? nil : text)); reheard.append(new!)
+                if let t = new!.text, let l = guessLanguage(t) { checked.append((from, to, l, t)) }      // should MOSS write it in another language later
             }
             guard let better = new?.text else { i = e; continue }
             s.replaceSubrange(i...e, with: [MossSegment(start: from, end: to, label: run.first!.label, text: better, person: nil)])
         }
     }
 
-    private func hearAlone(_ from: Double, _ to: Double, instead old: String) async throws -> String? {
+    /// With several languages in the window MOSS at times goes on in the wrong one or translates. Heard alone, the same words come out in
+    /// their own language. So every finished line is heard once by itself, with its text as the draft: a few calls if the language is right. The new
+    /// text is taken only if the language is another one, because alone it may have words of somebody who talked at the same time.
+    /// The answer is remembered by time, for when the window is written again.
+    private func fixLanguage(_ s: inout [MossSegment], budget: Int, final: Bool) async throws {
+        let now = Double(base + audio.count) / 16000, start = aloneCalls
+        // The same line, or its parts if it was split before.
+        func known(_ x: MossSegment) -> (language: NLLanguage, text: String)? {
+            if let c = checked.last(where: { min($0.end, x.end) - max($0.start, x.start) > 0.8 * max($0.end - $0.start, x.end - x.start) }) { return (c.language, c.text) }
+            let parts = checked.filter { $0.start > x.start - Self.near && $0.end < x.end + Self.near }.sorted { $0.start < $1.start }
+            guard let l = parts.first?.language, parts.allSatisfy({ $0.language == l }), zip(parts, parts.dropFirst()).allSatisfy({ $1.start > $0.end - Self.near }),
+                  parts.reduce(0, { $0 + $1.end - $1.start }) > 0.8 * (x.end - x.start) else {
+                // Where people talk at the same time, the times move by up to half a second when the window is written again.
+                func shared(_ c: (start: Double, end: Double, language: NLLanguage, text: String)) -> Double { (min(c.end, x.end) - max(c.start, x.start)) / max(c.end - c.start, x.end - x.start) }
+                return checked.max { shared($0) < shared($1) }.flatMap { shared($0) > 0.6 ? ($0.language, $0.text) : nil }
+            }
+            return (l, parts.map(\.text).joined(separator: " "))
+        }
+        // Lines that were one when they were heard, now written apart and in another language.
+        for c in checked {
+            let k = s.indices.filter { s[$0].start > c.start - Self.near && s[$0].end < c.end + Self.near }
+            guard k.count > 1, k.last! - k.first! == k.count - 1, k.allSatisfy({ s[$0].label == s[k[0]].label }), k.reduce(0, { $0 + s[$1].end - s[$1].start }) > 0.8 * (c.end - c.start),
+                  k.contains(where: { readsOdd(s[$0].text) || guessLanguage(s[$0].text).map { $0 != c.language } == true }), !k.contains(where: { guessLanguage(s[$0].text) == c.language }) else { continue }
+            s.replaceSubrange(k.first!...k.last!, with: [MossSegment(start: s[k[0]].start, end: s[k.last!].end, label: s[k[0]].label, text: c.text, person: s[k[0]].person)])
+        }
+        let open = s.indices.filter { i in let d = s[i].end - s[i].start; return d >= 1 && d <= 29 && (final || s[i].end < now - 3) && known(s[i]) == nil }.compactMap { i in (guessLanguage(s[i].text) ?? (spelledOut(s[i].text) ? .undetermined : nil)).map { (i, $0) } }
+        // What it overwrites in the decoder's memory has to be read again, so a few lines at a time.
+        if final || open.count >= 3 || open.first.map({ s[$0.0].end < now - 10 }) == true {
+            for (i, old) in open {
+                guard aloneCalls - start + 20 <= budget else { break }
+                let r = try await language(of: s[i], written: old)
+                checked.append((s[i].start, s[i].end, r.0, r.1))
+            }
+        }
+        for i in s.indices {
+            guard let k = known(s[i]) else { continue }
+            let other = k.language != .undetermined && guessLanguage(s[i].text).map { $0 != k.language } ?? false
+            guard other || spelledOut(s[i].text) && !spelledOut(k.text) else { continue }
+            s[i] = MossSegment(start: s[i].start, end: s[i].end, label: s[i].label, text: k.text, person: s[i].person)
+        }
+    }
+
+    /// The language of a line heard alone, and its text in that language.
+    private func language(of x: MossSegment, written old: NLLanguage) async throws -> (NLLanguage, String) {
+        let spelled = spelledOut(x.text)
+        guard let r = try await alone(x.start, x.end, stop: { out, calls in
+            guard calls % 3 == 0, !spelled else { return false }
+            let t = self.words(out); return t.filter(\.isLetter).count >= 12 && guessLanguage(t) == old
+        }) else { return (old, x.text) }
+        if !r.ended { return (old, x.text) }
+        let lines = texts(r.ids), all = lines.joined(separator: " ")
+        if spelled { return spelledOut(all) || all.filter(\.isLetter).count < 4 ? (old, x.text) : (guessLanguage(all) ?? old, all) }
+        guard let new = guessLanguage(all), new != old else { return (old, x.text) }
+        if lines.contains(where: { guessLanguage($0) == old }) { return (old, x.text) }
+        return (new, all)
+    }
+
+    /// The lines of an answer for one line. Alone MOSS at times leaves a time out; the words count all the same.
+    private func texts(_ ids: [Int]) -> [String] {
+        let lines = parse(ids).map(\.text)
+        return lines.isEmpty ? [words(ids).split(separator: " ").joined(separator: " ")].filter { !$0.isEmpty } : lines
+    }
+
+    private func words(_ ids: [Int]) -> String {
+        String(decoding: ids.flatMap { vocab[$0] ?? [] }, as: UTF8.self).replacingOccurrences(of: #"\[[S0-9.]*\]?"#, with: " ", options: .regularExpression)
+    }
+
+    private static func wordless(_ text: String) -> Bool { !text.contains { $0.isLetter || $0.isNumber } }
+
+    private func hearAlone(_ from: Double, _ to: Double, instead old: String?) async throws -> String? {
+        guard let r = try await alone(from, to)?.ids else { return nil }
+        guard let old else { let new = texts(r).joined(separator: " "); return Self.wordless(new) ? nil : new }
+        let new = texts(r).filter { otherScript($0) * 2 > $0.filter(\.isLetter).count }.joined(separator: " ")
+        return otherScript(new) * 5 >= old.filter(\.isLetter).count ? new : nil      // a character stands for up to about 4 letters
+    }
+
+    /// These seconds without anything around them; the draft is what the window has there.
+    private func alone(_ from: Double, _ to: Double, stop: ([Int], Int) -> Bool = { _, _ in false }) async throws -> (ids: [Int], ended: Bool)? {
         let lo = max(0, Int((from - 0.1) * 16000) - base), hi = min(audio.count, Int((to + 0.1) * 16000) - base)
         guard hi - lo >= 16000 else { return nil }
-        let saved = (audio, chunkRows, draft, second, given, kept)
+        let saved = (audio, chunkRows, draft, second, given, kept, lastTokens)
+        var before = rebase(draft, by: max(0, from - Double(base) / 16000))
+        if let end = times(before).last(where: { !$0.start && $0.t <= to - from + Self.near }) { before = Array(before[..<end.range.upperBound]) + [Mark.close] } else { before = [] }
+        // The decoder keeps the window in its memory if it can, else the next update refills it.
+        let rows = stable, aside = ane?.setAside() ?? true
+        if ane == nil { gpu!.decoder.swap() }
         audio = Array(audio[lo..<hi]); restartWindow()
-        defer { (audio, chunkRows, draft, second, given, kept) = saved; stable = 0 }      // the decoder's memory was overwritten: the next update refills it
-        let x = try hear(), r = try await write(x, last: [], keep: 0, reuse: 0).ids, heard = stuck(r).map { unstick(r, at: $0, last: []) } ?? r
-        let new = parse(heard).map(\.text).filter { otherScript($0) * 2 > $0.filter(\.isLetter).count }.joined(separator: " ")
-        return otherScript(new) * 5 >= old.filter(\.isLetter).count ? new : nil      // a character stands for up to about 4 letters
+        defer {
+            (audio, chunkRows, draft, second, given, kept, lastTokens) = saved; stable = aside ? rows : 0
+            if ane == nil { gpu!.decoder.swap() } else if aside, !ane!.bringBack() { stable = 0 }
+        }
+        let r = try await write(try hear(), last: before, keep: 0, reuse: 0, stop: stop)
+        aloneCalls += r.calls
+        return (stuck(r.ids).map { unstick(r.ids, at: $0, last: []) } ?? r.ids, r.ended || stuck(r.ids) != nil)
     }
 
     /// Works on a copy of the known people: the window is judged again with every update.
@@ -426,6 +519,16 @@ private func guessLanguage(_ text: String) -> NLLanguage? {
     let r = NLLanguageRecognizer(); r.processString(text)
     guard let (l, p) = r.languageHypotheses(withMaximum: 1).first, p >= 0.8 else { return nil }
     return l
+}
+
+/// "R i k o r d a t e", "お き か さ の": MOSS lost the words and writes letter by letter. Four in a row are enough, as one line often has both.
+func spelledOut(_ text: String) -> Bool {
+    var row = 0
+    for w in text.split(separator: " ") where w.contains(where: \.isLetter) {
+        row = w.filter(\.isLetter).count == 1 ? row + 1 : 0
+        if row == 4 { return true }
+    }
+    return false
 }
 
 /// How many letters are not Latin ones (accents and all).
