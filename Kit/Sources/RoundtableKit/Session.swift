@@ -1,8 +1,8 @@
 // UI state for a live session. Files and the microphone take the same path: audio reaches the models only as it is
-// heard. Three clocks: `playhead` is now, `frontier` is how far the diarizer has got, `lit` is the moment the seats show.
+// heard. Clocks: `playhead` is now, `frontier` is how far the diarizer has confirmed, `lit` is the moment the seats show.
+// Seats and lanes also use the diarizer's previews; utterances, transcripts and talk times only confirmed results.
 import AVFoundation
 import Combine
-import CoreML
 import Foundation
 #if os(iOS)
 import UIKit
@@ -20,6 +20,7 @@ public final class RoundtableSession: ObservableObject {
     @Published public private(set) var asrReady = false
     @Published public private(set) var running = false {
         didSet {
+            if !running { lights = SeatLights(); seats = [] }
             #if os(iOS)
             if pipeline == .moss { UIApplication.shared.isIdleTimerDisabled = running }       // a locked screen would end it
             #endif
@@ -27,11 +28,15 @@ public final class RoundtableSession: ObservableObject {
     }
     @Published public private(set) var source: Source = .none
     @Published public var names: [String] = (1...speakerSlots).map { "Speaker \($0)" }
-    /// [frames * 8], 10 ms per frame.
+    /// Confirmed, [frames * 8], 10 ms per frame.
     @Published public private(set) var activity: [Float] = []
+    /// Tentative activity of the frames that follow `activity`; may still change.
+    @Published public private(set) var preview: [Float] = []
+    /// Seats shown as speaking: activity at `lit`, without the flicker.
+    @Published public private(set) var seats: [Int] = []
     /// Seconds of audio heard so far.
     @Published public private(set) var playhead: Double = 0
-    /// Seconds each slot has spoken, up to `lit`.
+    /// Seconds each slot has spoken, confirmed only.
     @Published public private(set) var talkTime = [Double](repeating: 0, count: speakerSlots)
     /// In order of start time; a transcript keeps changing until its utterance is closed.
     @Published public private(set) var utterances: [Utterance] = []
@@ -54,23 +59,33 @@ public final class RoundtableSession: ObservableObject {
     private var micObservers: [NSObjectProtocol] = []
     /// Ends the audio but lets the models finish what they have heard, see `finish`.
     private var endInput: (() -> Void)?
-    private var countedFrames = 0
+    private var countedFrames = 0, lights = SeatLights()
     private var cutter = UtteranceCutter()
     private var queue: [Utterance] = []
     /// 16 kHz audio heard so far; the first sample is number `offset` of the stream.
     private var heardAudio: [Float] = [], offset = 0
     private var partialEnd = 0.0
     private var runID = 0
+    /// Testing: play files without sound.
+    public var muted = false
     /// Test log: (seconds of audio heard, event).
     public private(set) var log: [String] = []
 
     public init() {}
 
     public var latency: Double { pipeline == .moss ? 0 : engine?.latencySeconds ?? 0 }
+    private var seatLatency: Double { pipeline == .moss ? 0 : engine?.previewLatencySeconds ?? 0 }
     public var canStart: Bool { pipeline == .moss ? mossReady : ready && asrReady }
     public var statusLine: String { pipeline == .moss ? mossStatus : status + "　" + asrStatus }
     public var frontier: Double { Double(activity.count / speakerSlots) / 100 }
-    public var lit: Double { running ? max(0, min(frontier, playhead - latency - 0.15)) : frontier }
+    /// End of the previews.
+    private var shown: Double { Double((activity.count + preview.count) / speakerSlots) / 100 }
+    public var lit: Double { running ? max(0, min(shown, playhead - seatLatency - 0.15)) : frontier }
+    /// Confirmed or tentative probability; frames up to `lit` exist.
+    public func activity(_ frame: Int, _ slot: Int) -> Float {
+        let i = frame * speakerSlots + slot
+        return i < activity.count ? activity[i] : preview[i - activity.count]
+    }
     public var heard: [Int] { (0..<speakerSlots).filter { talkTime[$0] >= 0.2 } }
     public func language(_ slot: Int) -> String? {
         utterances.last { $0.speaker == slot && !($0.transcript?.language ?? "").isEmpty }.map { languageLabel($0.transcript!.language) }
@@ -79,16 +94,17 @@ public final class RoundtableSession: ObservableObject {
         guard running else { return 0 }
         let end = Int(lit * 100), start = max(0, end - 8)
         guard end > start else { return 0 }
-        return (start..<end).reduce(Float(0)) { $0 + activity[$1 * speakerSlots + slot] } / Float(end - start)
+        return (start..<end).reduce(Float(0)) { $0 + activity($1, slot) } / Float(end - start)
     }
 
     // MARK: models
 
-    public func load(preset: String, directory: URL, units: MLComputeUnits) async {
+    public func load(directory: URL) async {
         guard engine == nil else { return }
         do {
-            engine = try await DiarizerEngine(preset: preset, directory: directory, units: units)
-            ready = true; status = "Speaker model ready"
+            let t = Date()
+            engine = try await DiarizerEngine(directory: directory)
+            ready = true; status = String(format: "Speaker model ready (loaded in %.1f s)", Date().timeIntervalSince(t))
         } catch { status = "Failed to load model: \(error.localizedDescription)" }
     }
 
@@ -129,7 +145,7 @@ public final class RoundtableSession: ObservableObject {
     // MARK: live input
 
     private func clear() {
-        source = .none; activity = []; playhead = 0; countedFrames = 0; partialEnd = 0; log = []
+        source = .none; activity = []; preview = []; playhead = 0; countedFrames = 0; partialEnd = 0; log = []
         talkTime = [Double](repeating: 0, count: speakerSlots)
         utterances = []; queue = []; heardAudio = []; offset = 0; cutter = UtteranceCutter(); pending = nil
         mossInbox = []; mossEnded = false
@@ -190,9 +206,10 @@ public final class RoundtableSession: ObservableObject {
                     heardAudio += piece.samples
                     if heardAudio.count > 120 * 16000 { heardAudio.removeFirst(60 * 16000); offset += 60 * 16000 }
                     pump()
-                    let fresh = try await engine.feed(piece.samples, final: piece.final)
+                    let new = try await engine.feed(piece.samples, final: piece.final)
                     if runID != run { return }
-                    if !fresh.isEmpty || piece.final { track(fresh, final: piece.final) }
+                    if let p = new.preview { preview = p } else if !new.activity.isEmpty { preview.removeFirst(min(preview.count, new.activity.count)) }
+                    if !new.activity.isEmpty || piece.final { track(new.activity, final: piece.final) }
                     if piece.final {
                         running = false; count(); pending = nil
                         status = "Playback finished"
@@ -227,7 +244,7 @@ public final class RoundtableSession: ObservableObject {
                 guard p.play() else { throw RoundtableError("Cannot play the audio") }
                 player = p
                 say(pipeline == .moss ? "MOSS is listening while it plays; text and seats follow by 1 to 3 s"
-                    : String(format: "Recognizing while playing; seat lights lag by about %.1f s", latency))
+                    : String(format: "Recognizing while playing; seat lights lag by about %.1f s", seatLatency + 0.15))
                 var fed = 0
                 endInput = { [weak self] in
                     guard let self, let p = self.player else { return }
@@ -296,8 +313,8 @@ public final class RoundtableSession: ObservableObject {
             mic = recorder
             endInput = { [weak self] in self?.closeMic(); push.yield(([], true)); push.finish() }
             if pipeline == .moss { say("MOSS is listening; text and seats follow by 1 to 3 s") }
-            else { status = meeting ? String(format: "Meeting mode: keeps listening in the background. Seat lights lag by about %.1f s", latency)
-                             : String(format: "Listening; seat lights lag by about %.1f s", latency) }
+            else { status = meeting ? String(format: "Meeting mode: keeps listening in the background. Seat lights lag by about %.1f s", seatLatency + 0.15)
+                             : String(format: "Listening; seat lights lag by about %.1f s", seatLatency + 0.15) }
             #if os(iOS)
             if meeting {
                 // A call can take the audio session away; take it back and restart the recorder when allowed.
@@ -329,6 +346,26 @@ public final class RoundtableSession: ObservableObject {
             let now = Date(), real = Double(self.offset + self.heardAudio.count) / 16000
             self.playhead = min(real + 0.1, max(real - 0.3, self.playhead + now.timeIntervalSince(last))); last = now
         }
+    }
+
+    /// Testing: plays a file `rounds` times without and with previews, for comparing power and speed.
+    public func benchPreviews(_ url: URL, rounds: Int) async {
+        for r in 0..<rounds {
+            for on in r % 2 == 0 ? [false, true] : [true, false] {
+                await engine?.setPreviews(on)
+                let name = "\(on ? "on" : "off")-\(r + 1)", start = Date()
+                play(url, muted: true)
+                repeat { try? await Task.sleep(for: .milliseconds(200)) } while running
+                print("WINDOW", name, start.ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)), Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)), "thermal", ProcessInfo.processInfo.thermalState.rawValue)
+                for (k, v) in [("chunk", await engine?.chunkMs ?? []), ("preview", await engine?.previewMs ?? [])] where !v.isEmpty {
+                    let s = v.sorted(); print(String(format: "TIMING %@ %@ n=%d p50=%.1f p90=%.1f max=%.1f ms", name, k, s.count, s[s.count / 2], s[s.count * 9 / 10], s.last!))
+                }
+                for l in log { print("LOG \(name)", l) }
+                fflush(stdout)
+                try? await Task.sleep(for: .seconds(8))
+            }
+        }
+        await engine?.setPreviews(true)
     }
 
     // MARK: MOSS
@@ -502,8 +539,12 @@ public final class RoundtableSession: ObservableObject {
     }
 
     private func count() {
+        if running {
+            lights.update((0..<speakerSlots).filter { level($0) > 0.5 }, at: playhead)
+            if lights.on != seats { seats = lights.on; note("seats \(seats.map { $0 + 1 })") }
+        }
         if pipeline == .moss { return }        // show() counts
-        let end = min(Int(lit * 100), activity.count / speakerSlots)
+        let end = running ? min(Int((playhead - latency - 0.15) * 100), activity.count / speakerSlots) : activity.count / speakerSlots
         guard end > countedFrames else { return }
         var t = talkTime
         for f in countedFrames..<end { for s in 0..<speakerSlots where activity[f * speakerSlots + s] > 0.5 { t[s] += 0.01 } }

@@ -19,7 +19,7 @@ targets:
     sources: &src
       - path: App/RoundtableApp.swift
       - { path: App/Demo, type: folder, buildPhase: resources }
-      - { path: Models/ios, type: folder, buildPhase: resources }
+      - { path: Models/diarizer, type: folder, buildPhase: resources }
       - { path: Models/asr, type: folder, buildPhase: resources }
       - { path: Models/tidy, type: folder, buildPhase: resources }
     # Meeting mode: the microphone and the models keep running in the background.
@@ -67,7 +67,7 @@ targets:
     sources:
       - path: App/RoundtableApp.swift
       - { path: App/Demo, type: folder, buildPhase: resources }
-      - { path: Models/mac, type: folder, buildPhase: resources }
+      - { path: Models/diarizer, type: folder, buildPhase: resources }
       - { path: Models/moss, type: folder, buildPhase: resources, optional: true }
       - { path: Models/asr, type: folder, buildPhase: resources }
       - { path: Models/tidy, type: folder, buildPhase: resources }
