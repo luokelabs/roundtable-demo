@@ -73,7 +73,7 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 需要 Xcode 27（iOS 27 / macOS 27，Core AI 要求）、[xcodegen](https://github.com/yonaskolb/XcodeGen)。
 
 1. **放模型**（不在仓库里，默认需要的共约 3.3 GB）：
-   - `Models/diarizer/`（102 MB）：`learnable_sil_emb.bin`、`pre_encode_proj_t.bin` 来自 [FluidInference 的 Nemotron 3 Diarization Core ML](https://huggingface.co/FluidInference)；`nemotron3_fast32_int8.aimodel` 用同一处的 `Nemotron3Diarizer_fast32.mlmodelc` 导出：`python3 tools/export_diarizer.py Nemotron3Diarizer_fast32.mlmodelc Models/diarizer/nemotron3_fast32_int8.aimodel`（需要 torch、coreai-torch、coreai-opt）。
+   - `Models/diarizer/`（102 MB）：说话人模型，在 [luokelabs/Nemotron-3-Diarization-CoreAI-ANE](https://huggingface.co/luokelabs/Nemotron-3-Diarization-CoreAI-ANE)：`hf download luokelabs/Nemotron-3-Diarization-CoreAI-ANE --local-dir Models/diarizer`。想自己导出，用 `tools/export_diarizer.py`，从 [FluidInference 的 Core ML 版](https://huggingface.co/FluidInference/nemotron-3-diarization-coreml)里的 `Nemotron3Diarizer_fast32.mlmodelc` 生成（需要 torch、coreai-torch、coreai-opt）。
    - `Models/asr/`：`e17m.aimodel`（编码器）、`cai_q4m/`（解码器）、`embed.f16`、`vocab.json`，在 [luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE)（v2）：`hf download luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE --local-dir Models/asr`。编码器和解码器都是 Core AI 格式；旧的 `e17m.mlmodelc` 不再使用，请删掉，否则会一起打包进应用。导出脚本在 [luokelabs/qwen3-asr-ane](https://github.com/luokelabs/qwen3-asr-ane)。
    - `Models/tidy/`：整理模型，按下面的结构放。`tokenizer.json` 是 Qwen3.5-0.8B 原版的；`ane/` 是自己导出的，没有公开下载，需要向维护者要。
 
