@@ -35,13 +35,13 @@ public actor Tidier {
         if ane {
             let d = directory.appendingPathComponent("ane")
             let emb = try NpyF16(d.appendingPathComponent("embed_tokens_fp16.npy"), cols: 1024)
-            do { tree = try await TreeModel(dir: d.appendingPathComponent("lut4_c3p"), emb: emb, entries: [2, 8]) } catch {
+            do { tree = try await TreeModel(dir: d.appendingPathComponent("lut4_c3p"), emb: emb, rows: Self.chain) } catch {
                 // A stale Core AI compile cache (after a reinstall) fails the load: clear this app's own cache and recompile.
                 #if os(iOS)
                 for sd in [FileManager.SearchPathDirectory.cachesDirectory, .applicationSupportDirectory] {
                     if let u = FileManager.default.urls(for: sd, in: .userDomainMask).first { try? FileManager.default.removeItem(at: u.appendingPathComponent("coreai-cache")) }
                 }
-                tree = try await TreeModel(dir: d.appendingPathComponent("lut4_c3p"), emb: emb, entries: [2, 8])
+                tree = try await TreeModel(dir: d.appendingPathComponent("lut4_c3p"), emb: emb, rows: Self.chain)
                 #else
                 throw error
                 #endif
@@ -84,7 +84,8 @@ public actor Tidier {
         return try await tree.feed(Array(ids[cached...]))
     }
 
-    /// Commits `known`; returns the argmax after the last known token and after each draft token (draft not committed).
+    /// Runs `known` and `draft`; returns the argmax after the last known token and after each draft token. `known` is
+    /// committed, except on an ANE build that commits afterwards: `settle` does it there.
     private func step(known: [Int], draft: [Int]) async throws -> [Int] {
         if let model {
             var pred = [model.forward(known).last!]
@@ -93,9 +94,16 @@ public actor Tidier {
         }
         let tree = tree!
         let nodes = (known + draft).enumerated().map { TNode(tok: $0.element, parent: $0.offset - 1) }
-        let lg = try await tree.run(nodes, commit: known.count)
+        let lg = try await tree.run(nodes, commit: tree.lazy ? 0 : known.count)
         let k = known.count, pm = tree.e[tree.Ts.first { $0 >= nodes.count }!]!.head["pm"]
         return (k - 1 ..< k + draft.count).map { tree.argmax(lg, row: $0, pm: pm) }
+    }
+
+    /// `right`: the accepted draft tokens and the model's next token. Returns the tokens the next step has to run.
+    private func settle(known: [Int], right: [Int]) throws -> [Int] {
+        guard let tree, tree.lazy else { return right }
+        try tree.accept(known.count + right.count - 1)
+        return [right.last!]
     }
 
     /// `onStep` gets the text so far after every model call (for showing it grow).
@@ -128,7 +136,7 @@ public actor Tidier {
             var acc = 0
             while acc < draft.count && pred[acc] == draft[acc] { acc += 1 }
             let new = Array(draft[..<acc]) + [pred[acc]]
-            out += new; known = new
+            out += new; known = try settle(known: known, right: new)
             let soFar = tok.decode(out).components(separatedBy: "\n")[0].trimmingCharacters(in: .whitespaces)
             let w = Self.words(soFar), extra = Self.extra(w, rawWords)
             if let i = w.indices.dropFirst().first(where: { extra[$0 - 1] && extra[$0] }) {

@@ -1,5 +1,7 @@
 // Qwen3.5-0.8B tree model on the ANE: copied from ios-asr-tidy/Sources/Tidy.swift (Swift port of q35-tree/tree_ime.py).
 // Used by the transcribe + tidy page only.
+// Builds from 2026-12-24 on return what each row adds to the DeltaNet states (kh, vn, cum), and `accept` adds the rows
+// that turned out right; older builds return the committed state itself (rec_out). Both load, see `lazy`.
 import CoreAI
 import Foundation
 
@@ -48,7 +50,8 @@ struct TNode { let tok: Int; let parent: Int }
 final class TreeModel {
     struct Man: Decodable { let Ts: [Int]; let PTs: [Int]; let KV: Int; let chunks: [Ch]; let head: String
         struct Ch: Decodable { let file: String; let gdn_j: [Int]; let att_j: [Int] } }
-    struct Entry { let binds: [FnBinding]; let io: [String: Buf]; let rows: [String: Buf]; let recOut: [String: Buf]; let kvNew: [String: Buf]; let head: [String: Buf] }
+    struct Entry { let binds: [FnBinding]; let io: [String: Buf]; let rows: [String: Buf]; let recOut: [String: Buf]; let shares: [String: Share]; let kvNew: [String: Buf]; let head: [String: Buf] }
+    struct Share { let k: Buf, v: Buf, gate: Buf }
     struct PEntry { let binds: [FnBinding]; let io: [String: Buf]; let y: Buf; let convNew: [String: Buf]; let recOut: [String: Buf]; let kvNew: [String: Buf] }
 
     var keep: [Any] = []
@@ -58,12 +61,17 @@ final class TreeModel {
     var e: [Int: Entry] = [:], pe: [Int: PEntry] = [:]
     var hplan: FnBinding? = nil, hx: Buf? = nil, ho: [String: Buf] = [:]
     var pos = 0, lastArg = 0, calls = 0
+    let lazy: Bool                                   // the build returns shares, so rows can be committed after a call
+    private var tried: (entry: Entry, chain: Int)?   // the last call and how many of its first rows form a chain
     let inv: [Double] = (0..<32).map { 1.0 / pow(1e7, Double(2 * $0) / 64.0) }   // rot 64 of head_dim 256, theta 1e7
     var callMs: [Double] = []
 
-    init(dir: URL, emb: NpyF16, entries: [Int]?) async throws {
+    /// `rows`: loads only the smallest entry and the smallest one that holds this many rows (nil: every entry).
+    init(dir: URL, emb: NpyF16, rows need: Int?) async throws {
         man = try JSONDecoder().decode(Man.self, from: Data(contentsOf: dir.appendingPathComponent("manifest.json")))
-        Ts = man.Ts.filter { entries == nil || entries!.contains($0) }; KV = man.KV; self.emb = emb
+        let all = man.Ts.sorted()
+        guard let least = all.first, let big = all.first(where: { $0 >= need ?? 0 }) else { throw ProbeError("no entry of \(need ?? 0) rows") }
+        Ts = need == nil ? all : Array(Set([least, big])).sorted(); KV = man.KV; self.emb = emb
         var models: [AIModel] = []
         for ch in man.chunks { models.append(try await loadModel(dir.appendingPathComponent(ch.file), gpu: false)) }
         let head = try await loadModel(dir.appendingPathComponent(man.head), gpu: false)
@@ -75,20 +83,25 @@ final class TreeModel {
             for j in ch.gdn_j { rec["\(i)_\(j)"] = try f0[i].buf("rec\(j)"); conv["\(i)_\(j)"] = try f0[i].buf("conv\(j)") }
         }
         mask = try f0[0].buf("mask")
+        let own = ["cos", "sin", "anc", "tsel", "cmask", "clast"].filter { f0[0].inputNames.contains($0) }
+        lazy = !own.contains("cmask")
         keep.append(f0)
         for T in Ts {
             let fn = try models.map { try Fn($0, "t\(T)") }; let hf = try Fn(head, "t\(T)")
             var io: [String: Buf] = [:]
-            for n in ["x", "cos", "sin", "anc", "tsel", "cmask", "clast"] { io[n] = try fn[0].buf(n) }
-            var binds: [FnBinding] = [], x = io["x"]!, rows: [String: Buf] = [:], ro: [String: Buf] = [:], kn: [String: Buf] = [:]
+            for n in ["x"] + own { io[n] = try fn[0].buf(n) }
+            var binds: [FnBinding] = [], x = io["x"]!, rows: [String: Buf] = [:], ro: [String: Buf] = [:], sh: [String: Share] = [:], kn: [String: Buf] = [:]
             for (i, ch) in man.chunks.enumerated() {
                 let y = i + 1 < man.chunks.count ? try fn[i + 1].buf("x") : try hf.buf("x")
                 var ins: [String: Buf] = ["x": x, "mask": mask], outs: [String: Buf] = ["y": y]
-                for n in ["cos", "sin", "anc", "tsel", "cmask", "clast"] { ins[n] = io[n]! }
+                for n in own { ins[n] = io[n]! }
                 for j in ch.gdn_j {
                     ins["conv\(j)"] = conv["\(i)_\(j)"]!; ins["rec\(j)"] = rec["\(i)_\(j)"]!
-                    let r = try fn[i].buf("rows\(j)"), o = try fn[i].buf("rec_out\(j)"); outs["rows\(j)"] = r; outs["rec_out\(j)"] = o
-                    rows["\(i)_\(j)"] = r; ro["\(i)_\(j)"] = o
+                    let r = try fn[i].buf("rows\(j)"); outs["rows\(j)"] = r; rows["\(i)_\(j)"] = r
+                    if lazy {
+                        let s = Share(k: try fn[i].buf("kh\(j)"), v: try fn[i].buf("vn\(j)"), gate: try fn[i].buf("cum\(j)"))
+                        outs["kh\(j)"] = s.k; outs["vn\(j)"] = s.v; outs["cum\(j)"] = s.gate; sh["\(i)_\(j)"] = s
+                    } else { let o = try fn[i].buf("rec_out\(j)"); outs["rec_out\(j)"] = o; ro["\(i)_\(j)"] = o }
                 }
                 for j in ch.att_j {
                     ins["k\(j)"] = kv["\(i)k\(j)"]!; ins["v\(j)"] = kv["\(i)v\(j)"]!
@@ -98,7 +111,7 @@ final class TreeModel {
             }
             var hout: [String: Buf] = [:]; for n in ["logits", "pm", "ps"] { hout[n] = try hf.buf(n) }
             binds.append(try FnBinding(hf, ["x": x], hout))
-            e[T] = Entry(binds: binds, io: io, rows: rows, recOut: ro, kvNew: kn, head: hout)
+            e[T] = Entry(binds: binds, io: io, rows: rows, recOut: ro, shares: sh, kvNew: kn, head: hout)
             keep.append(fn); keep.append(hf)
         }
         for TP in man.PTs {
@@ -142,10 +155,10 @@ final class TreeModel {
         return d
     }
 
-    func reset() { for b in rec.values { b.zero() }; for b in conv.values { b.zero() }; pos = 0 }
+    func reset() { for b in rec.values { b.zero() }; for b in conv.values { b.zero() }; pos = 0; tried = nil }
     struct Snap { let pos: Int; let last: Int; let rec: [String: Data]; let conv: [String: Data] }
     func snapshot() -> Snap { Snap(pos: pos, last: lastArg, rec: rec.mapValues { $0.snapshot() }, conv: conv.mapValues { $0.snapshot() }) }
-    func restore(_ s: Snap) { for (k, b) in rec { b.restore(s.rec[k]!) }; for (k, b) in conv { b.restore(s.conv[k]!) }; pos = s.pos; lastArg = s.last }
+    func restore(_ s: Snap) { for (k, b) in rec { b.restore(s.rec[k]!) }; for (k, b) in conv { b.restore(s.conv[k]!) }; pos = s.pos; lastArg = s.last; tried = nil }
 
     func writeX(_ x: Buf, _ ids: [Int], T: Int) {
         x.zero(); let s1 = x.strides[1], s3 = x.strides[3]
@@ -206,24 +219,61 @@ final class TreeModel {
         writeX(io["x"]!, nodes.map { $0.tok }, T: T)
         writeRope(io["cos"]!, io["sin"]!, (0..<T).map { $0 < n ? Double(pos + depth[$0]) : 0 })
         writeMask()
-        let cm = io["cmask"]!, cl = io["clast"]!; cm.zero(); cl.zero()
-        if commit > 0 { for t in 0..<commit { cm.p[t * cm.strides[1]] = 1 }; cl.p[(commit - 1) * cl.strides[1]] = 1 }
-        try await runBinds(en.binds)
-        let lg = en.head["logits"]!
-        if commit > 0 {
-            for (k, b) in rec { b.copy(from: en.recOut[k]!) }
-            for (k, b) in conv { let r = en.rows[k]!   // rows = [history 3 ; T rows]: new history = rows[commit ..< commit+3]
-                for t in 0..<3 { for c in 0..<b.shape[1] { b.p[t * b.strides[0] + c * b.strides[1]] = r.p[(commit + t) * r.strides[0] + c * r.strides[1]] } }
-            }
-            appendKV(en.kvNew, n: commit)
-            pos += commit
-            lastArg = argmax(lg, row: commit - 1, pm: en.head["pm"])
+        if let cm = io["cmask"], let cl = io["clast"] {
+            cm.zero(); cl.zero()
+            if commit > 0 { for t in 0..<commit { cm.p[t * cm.strides[1]] = 1 }; cl.p[(commit - 1) * cl.strides[1]] = 1 }
         }
-        return lg
+        try await runBinds(en.binds)
+        tried = (en, nodes.enumerated().prefix { $0.element.parent == $0.offset - 1 }.count)
+        if commit > 0 { try self.commit(commit) }
+        return en.head["logits"]!
+    }
+
+    /// Commits rows 0..<n of the last `run(_, commit: 0)`, a chain from the root, once it is known they were right.
+    func accept(_ n: Int) throws {
+        guard lazy else { throw ProbeError("this build commits rows only inside the call") }
+        try commit(n)
+    }
+
+    private func commit(_ n: Int) throws {
+        guard let (en, chain) = tried, n > 0, n <= chain else { throw ProbeError("cannot commit \(n) rows") }
+        tried = nil
+        if lazy {
+            let pairs = rec.map { ($0.value, en.shares[$0.key]!) }
+            DispatchQueue.concurrentPerform(iterations: pairs.count) { Self.fold(pairs[$0].0, pairs[$0].1, n) }
+        } else { for (k, b) in rec { b.copy(from: en.recOut[k]!) } }
+        for (k, b) in conv { let r = en.rows[k]!   // rows = [history 3 ; T rows]: new history = rows[n ..< n+3]
+            for t in 0..<3 { for c in 0..<b.shape[1] { b.p[t * b.strides[0] + c * b.strides[1]] = r.p[(n + t) * r.strides[0] + c * r.strides[1]] } }
+        }
+        appendKV(en.kvNew, n: n)
+        pos += n
+        lastArg = argmax(en.head["logits"]!, row: n - 1, pm: en.head["pm"])
+    }
+
+    /// The model's own state update, per head: rec * exp(g[n-1]) + sum over rows of exp(g[n-1] - g[i]) * k[i] times v[i].
+    private static func fold(_ rec: Buf, _ s: Share, _ n: Int) {
+        typealias H = SIMD16<Float16>                 // fp16 like the ANE's own update
+        let (rs, ks, vs, gs) = (rec.strides, s.k.strides, s.v.strides, s.gate.strides), blocks = rec.shape[2] / 16
+        let (heads, rows, recP, kP, vP, gP) = (rec.shape[0], rec.shape[1], rec.p, s.k.p, s.v.p, s.gate.p)
+        precondition(rs[2] == 1 && vs[2] == 1 && [rec.shape[2], rs[0], rs[1], vs[0], vs[1]].allSatisfy { $0 % 16 == 0 })   // 32-byte aligned rows
+        for h in 0..<heads {
+            let last = Float(gP[h * gs[0] + (n - 1) * gs[1]]), keep = Float16(exp(last))
+            let w = (0..<n).map { Float16(exp(min(0, last - Float(gP[h * gs[0] + $0 * gs[1]])))) }
+            for r in 0..<rows {
+                let out = UnsafeMutableRawPointer(recP + h * rs[0] + r * rs[1]).assumingMemoryBound(to: H.self)
+                for d in 0..<blocks { out[d] *= keep }
+                for i in 0..<n {
+                    let c = H(repeating: w[i] * kP[h * ks[0] + i * ks[1] + r * ks[2]])
+                    let v = UnsafeRawPointer(vP + h * vs[0] + i * vs[1]).assumingMemoryBound(to: H.self)
+                    for d in 0..<blocks { out[d].addProduct(c, v[d]) }
+                }
+            }
+        }
     }
 
     /// up to TP ids of one sequence through p<TP>, head on the last row
     func prefill(_ ids: [Int]) async throws {
+        tried = nil
         let n = ids.count, TP = pe.keys.sorted().first { $0 >= n }!
         let en = pe[TP]!, io = en.io
         writeX(io["x"]!, ids, T: TP)
