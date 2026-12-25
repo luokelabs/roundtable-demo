@@ -39,7 +39,7 @@
 
 第二个标签页：录音或放示例，边听边转写，同时把口语整理成书面句子（去掉改口、口头禅和重复，数字写成阿拉伯数字）。
 
-- 转写用上面同一个 Qwen3-ASR-1.7B；整理用 Qwen3.5-0.8B（Core AI，4 位查表量化）。两个模型默认都跑在 ANE。
+- 转写用上面同一个 Qwen3-ASR-1.7B；整理用 Qwen3.5-0.8B（Core AI，前 8 层 8 位、其余 4 位查表量化）。两个模型默认都跑在 ANE。
 - 约每 0.3 秒把听到的部分重新转写并整理一次。没说完的半句，整理结果偶尔会多出原话没有的词，说完后会自己改正。
 - 整理的提示词是 [docs/tidy-prompt.txt](docs/tidy-prompt.txt)，目前只有英文示例。
 
@@ -75,7 +75,7 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
 1. **放模型**（不在仓库里，默认需要的共约 3.3 GB）：
    - `Models/diarizer/`（102 MB）：说话人模型，在 [luokelabs/Nemotron-3-Diarization-CoreAI-ANE](https://huggingface.co/luokelabs/Nemotron-3-Diarization-CoreAI-ANE)：`hf download luokelabs/Nemotron-3-Diarization-CoreAI-ANE --local-dir Models/diarizer`。想自己导出，用 `tools/export_diarizer.py`，从 [FluidInference 的 Core ML 版](https://huggingface.co/FluidInference/nemotron-3-diarization-coreml)里的 `Nemotron3Diarizer_fast32.mlmodelc` 生成（需要 torch、coreai-torch、coreai-opt）。
    - `Models/asr/`：`e17m.aimodel`（编码器）、`cai_q4m/`（解码器）、`embed.f16`、`vocab.json`，在 [luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE)（v2）：`hf download luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE --local-dir Models/asr`。编码器和解码器都是 Core AI 格式；旧的 `e17m.mlmodelc` 不再使用，请删掉，否则会一起打包进应用。导出脚本在 [luokelabs/qwen3-asr-ane](https://github.com/luokelabs/qwen3-asr-ane)。
-   - `Models/tidy/`：整理模型，按下面的结构放。`tokenizer.json` 是 Qwen3.5-0.8B 原版的；`ane/` 是自己导出的，没有公开下载，需要向维护者要。
+   - `Models/tidy/`：整理模型，按下面的结构放。模型在 [luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE)：`hf download luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE --local-dir Models/tidy/ane --include "lut4_c3p/*" --include embed_tokens_fp16.npy --include tokenizer.json`，再把 `tokenizer.json` 移到 `Models/tidy/`。2026-12-25 起的模型要配这个版本或更新的代码；旧模型仍能用。
 
      ```
      Models/tidy/
@@ -83,7 +83,7 @@ iPhone 17 Pro Max 上，4 条英文示例各跑 6 遍（2026-12-21）：
      ├── prompt.txt                  # cp docs/tidy-prompt.txt Models/tidy/prompt.txt
      └── ane/
          ├── embed_tokens_fp16.npy   # 词嵌入表，485 MB
-         └── lut4_c3p/               # 368 MB
+         └── lut4_c3p/               # 446 MB
              ├── manifest.json
              ├── chunk_L00-07.aimodel、chunk_L08-15.aimodel、chunk_L16-23.aimodel
              └── head.aimodel

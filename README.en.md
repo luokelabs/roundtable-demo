@@ -46,7 +46,7 @@ The recognized text does not change and no new model is needed. ANE only; the de
 
 The second tab. Record or play a sample: it transcribes as you listen and turns speech into clean written sentences (self-corrections, fillers and repeats are removed, numbers become digits).
 
-- Transcription uses the same Qwen3-ASR-1.7B as above; tidying uses Qwen3.5-0.8B (Core AI, 4-bit lookup-table quantization). Both run on the ANE by default.
+- Transcription uses the same Qwen3-ASR-1.7B as above; tidying uses Qwen3.5-0.8B (Core AI, 8-bit in the first 8 layers, 4-bit lookup tables in the rest). Both run on the ANE by default.
 - What has been heard so far is transcribed and tidied again about every 0.3 s. On an unfinished sentence the tidied text sometimes contains words that were not said; it corrects itself once the sentence is complete.
 - The tidy prompt is [docs/tidy-prompt.txt](docs/tidy-prompt.txt). It has English examples only for now.
 
@@ -82,7 +82,7 @@ You need Xcode 27 (iOS 27 / macOS 27, required by Core AI) and [xcodegen](https:
 1. **Add the models** (not in the repository; about 3.3 GB for the default setup):
    - `Models/diarizer/` (102 MB): the speaker model, from [luokelabs/Nemotron-3-Diarization-CoreAI-ANE](https://huggingface.co/luokelabs/Nemotron-3-Diarization-CoreAI-ANE): `hf download luokelabs/Nemotron-3-Diarization-CoreAI-ANE --local-dir Models/diarizer`. To export it yourself, run `tools/export_diarizer.py` on `Nemotron3Diarizer_fast32.mlmodelc` from [FluidInference's Core ML version](https://huggingface.co/FluidInference/nemotron-3-diarization-coreml) (needs torch, coreai-torch and coreai-opt).
    - `Models/asr/`: `e17m.aimodel` (encoder), `cai_q4m/` (decoder), `embed.f16` and `vocab.json`, from [luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE) (v2): `hf download luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE --local-dir Models/asr`. Encoder and decoder are both Core AI; delete an old `e17m.mlmodelc`, which is no longer used and would still be bundled. The export scripts are in [luokelabs/qwen3-asr-ane](https://github.com/luokelabs/qwen3-asr-ane).
-   - `Models/tidy/`: the tidy model, laid out as below. `tokenizer.json` is the original one from Qwen3.5-0.8B. `ane/` is our own export with no public download; ask the maintainers for it.
+   - `Models/tidy/`: the tidy model, laid out as below. The model is at [luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE](https://huggingface.co/luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE): `hf download luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE --local-dir Models/tidy/ane --include "lut4_c3p/*" --include embed_tokens_fp16.npy --include tokenizer.json`, then move `tokenizer.json` to `Models/tidy/`. Models from 2026-12-25 on need this version of the code or later; older models still work.
 
      ```
      Models/tidy/
@@ -90,7 +90,7 @@ You need Xcode 27 (iOS 27 / macOS 27, required by Core AI) and [xcodegen](https:
      ├── prompt.txt                  # cp docs/tidy-prompt.txt Models/tidy/prompt.txt
      └── ane/
          ├── embed_tokens_fp16.npy   # embedding table, 485 MB
-         └── lut4_c3p/               # 368 MB
+         └── lut4_c3p/               # 446 MB
              ├── manifest.json
              ├── chunk_L00-07.aimodel, chunk_L08-15.aimodel, chunk_L16-23.aimodel
              └── head.aimodel
