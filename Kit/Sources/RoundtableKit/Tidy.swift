@@ -28,20 +28,37 @@ public actor Tidier {
 
     static let dmax = 7, chain = 8, nmax = 120
 
+    /// The Core AI build under ane/ for this device. On the A16 the Neural Engine compiler rejects the fast prefill entry, and
+    /// then the whole model silently runs on the GPU (18 s per cleanup, app killed), so those phones take a build with a
+    /// slower prefill. Phones from the A17 Pro on keep the fast one. iPhone15,x: 14 Pro, 15 and 15 Plus (measured on a 15 Plus).
+    static func build(in ane: URL) -> URL {
+        let fast = ane.appendingPathComponent("lut4_c3p")
+        #if os(iOS)
+        var u = utsname(); uname(&u)
+        let id = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        guard id.hasPrefix("iPhone"), let major = Int(id.dropFirst(6).prefix { $0 != "," }), major <= 15 else { return fast }
+        let a16 = ane.appendingPathComponent("lut4_c3p_a16")
+        return FileManager.default.fileExists(atPath: a16.path) ? a16 : fast
+        #else
+        return fast
+        #endif
+    }
+
     /// `directory` holds tokenizer.json and prompt.txt, plus model.safetensors (GPU) or ane/ (ANE).
     public init(directory: URL, ane: Bool = false) async throws {
         let t0 = nowMs()
         tok = try BPETokenizer(url: directory.appendingPathComponent("tokenizer.json"))
         if ane {
             let d = directory.appendingPathComponent("ane")
+            let build = Self.build(in: d)
             let emb = try NpyF16(d.appendingPathComponent("embed_tokens_fp16.npy"), cols: 1024)
-            do { tree = try await TreeModel(dir: d.appendingPathComponent("lut4_c3p"), emb: emb, rows: Self.chain) } catch {
+            do { tree = try await TreeModel(dir: build, emb: emb, rows: Self.chain) } catch {
                 // A stale Core AI compile cache (after a reinstall) fails the load: clear this app's own cache and recompile.
                 #if os(iOS)
                 for sd in [FileManager.SearchPathDirectory.cachesDirectory, .applicationSupportDirectory] {
                     if let u = FileManager.default.urls(for: sd, in: .userDomainMask).first { try? FileManager.default.removeItem(at: u.appendingPathComponent("coreai-cache")) }
                 }
-                tree = try await TreeModel(dir: d.appendingPathComponent("lut4_c3p"), emb: emb, rows: Self.chain)
+                tree = try await TreeModel(dir: build, emb: emb, rows: Self.chain)
                 #else
                 throw error
                 #endif

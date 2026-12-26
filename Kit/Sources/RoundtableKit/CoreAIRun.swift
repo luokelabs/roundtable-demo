@@ -79,5 +79,8 @@ final class FnBinding {
 @inline(__always) func nowMs() -> Double { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e6 }
 
 func loadModel(_ url: URL, gpu: Bool) async throws -> AIModel {
-    try await AIModel(contentsOf: url, options: SpecializationOptions(preferredComputeUnitKind: gpu ? .gpu : .neuralEngine))
+    // Before the very first load. The compile cache is keyed on this and the system reads it only once: when the first model loaded
+    // without it, everything was compiled without it, and the next launch aborted ("Unable to use cached specializations").
+    setenv("MPSGRAPH_ANE_BONDED_COMPILE_MODE", "2", 1)
+    return try await AIModel(contentsOf: url, options: SpecializationOptions(preferredComputeUnitKind: gpu ? .gpu : .neuralEngine))
 }
